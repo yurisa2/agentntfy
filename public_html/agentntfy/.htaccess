@@ -1,0 +1,40 @@
+RewriteEngine On
+RewriteBase /agentntfy/
+Options -Indexes
+
+# Forward Authorization header stripped by Apache CGI/FastCGI + suPHP
+RewriteCond %{HTTP:Authorization} ^(.*)
+RewriteRule .* - [e=HTTP_AUTHORIZATION:%1]
+
+# Defense-in-depth: block dotfiles and sensitive extensions (2.4 and 2.2 syntax)
+<FilesMatch "(^\.|\.(json|lock|yaml|yml|env|log|bak)$)">
+    <IfModule mod_authz_core.c>
+        Require all denied
+    </IfModule>
+    <IfModule !mod_authz_core.c>
+        Order allow,deny
+        Deny from all
+    </IfModule>
+</FilesMatch>
+
+# Apache >= 2.4.4 only: serve /agentntfy (no trailing slash) directly instead of
+# 301-redirecting it, so `curl -X POST https://host/agentntfy` (JSON publish)
+# works. With AllowNoSlash the slash-less directory URL reaches this rule as an
+# absolute filesystem path, so "^/" matches only that case. Older Apache (2.2)
+# does not know AllowNoSlash and keeps mod_dir's redirect to /agentntfy/.
+<IfModule mod_version.c>
+    <IfVersion >= 2.4.4>
+        DirectorySlash Off
+        RewriteOptions AllowNoSlash
+        RewriteCond %{REQUEST_FILENAME} -d
+        RewriteRule ^/ index.php [QSA,L]
+    </IfVersion>
+</IfModule>
+
+# Subpath root (/agentntfy/) goes to the front controller
+RewriteRule ^$ index.php [QSA,L]
+
+# Route all non-file requests to the front controller
+RewriteCond %{REQUEST_FILENAME} !-f
+RewriteCond %{REQUEST_FILENAME} !-d
+RewriteRule ^ index.php [QSA,L]

@@ -1,0 +1,28 @@
+services:
+  app:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+    ports:
+      - "${APP_PORT:-8080}:80"
+    environment:
+      API_TOKEN: "${API_TOKEN-dev-secret-token}"
+      ALLOW_ANONYMOUS: "${ALLOW_ANONYMOUS:-false}"
+      BASE_PATH: "/agentntfy"
+      STORAGE_PATH: "${STORAGE_PATH:-/var/www/agentntfy_app/storage}"
+      MAX_TOPICS: "${MAX_TOPICS:-100}"
+      MAX_MESSAGES_PER_TOPIC: "${MAX_MESSAGES_PER_TOPIC:-500}"
+    volumes:
+      - ./agentntfy_app:/var/www/agentntfy_app
+      - ./public_html/agentntfy:/var/www/html/agentntfy
+      - ./tests:/var/www/tests
+
+  varnish:
+    image: varnish:6.0
+    profiles: ["proxy"]
+    depends_on:
+      - app
+    ports:
+      - "${PROXY_PORT:-8081}:80"
+    volumes:
+      - ./docker/default.vcl:/etc/varnish/default.vcl:ro

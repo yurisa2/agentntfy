@@ -1,0 +1,11 @@
+<?php
+// Copy to config/local.php on the server (never commit it). Any key set here
+// overrides defaults and environment variables.
+return [
+    'API_TOKEN' => 'replace-with-a-long-random-secret', // e.g. output of: openssl rand -hex 32
+    // 'ALLOW_ANONYMOUS'        => false,
+    // 'MAX_TOPICS'             => 100,
+    // 'MAX_MESSAGES_PER_TOPIC' => 500,
+    // 'MAX_BODY_BYTES'         => 65536,
+    // 'BASE_PATH'              => '/agentntfy', // auto-detected when omitted
+];

@@ -1,0 +1,9 @@
+agentntfy_app/storage/topics/*.json
+agentntfy_app/storage/topics/.*.tmp
+agentntfy_app/storage/locks/*.lock
+agentntfy_app/storage/corrupt/*.json
+agentntfy_app/storage/logs/*.log
+.env
+agentntfy_app/config/local.php
+.DS_Store
+.deploy/

@@ -1,0 +1,29 @@
+schema: spec-driven
+
+context: |
+  Project: AgentNtfy — a lightweight, self-hosted ntfy.sh clone in PHP for AI coding agents to publish and read messages via curl.
+  Target Runtime: PHP 8.0.10 (NTS, Zend Engine 4.0.10) — STRICTLY PHP 8.0 compatible. No framework or external database dependencies.
+  Target Infrastructure: Apache + CGI/FastCGI + suPHP behind Varnish reverse proxy on Linux 3.14 shared hosting with fixed public_html document root and network-backed storage (/home/storage/...).
+  Deployment Layout: Application code, config, and storage live ABOVE public_html (e.g., /home/storage/.../agentntfy_app/); only index.php, .htaccess, and assets/ reside inside public_html/agentntfy/ (served at subpath /agentntfy). All routing and frontend URLs must respect BASE_PATH.
+  Local Dev & Testing: Docker Compose environment (php:8.0-apache + optional Varnish proxy profile) mirroring the split public_html/agentntfy subpath layout, .htaccess rewrites, and target php.ini constraints without proprietary shared-host dependencies.
+  Architecture: Simple custom MVC (Front Controller -> Router -> Auth -> Controllers -> TopicRepositoryInterface / JsonTopicRepository -> PHP Views).
+  Persistence: Flat JSON files on disk under storage/topics/ with per-topic flock() and atomic fflush/fclose/rename writes. No global topics_index.json (avoid cross-topic lock races) and no SQLite 3.7.2 (unsafe over NFS).
+  API Compatibility: Subset of docs.ntfy.sh HTTP API (POST/PUT publish with headers or query params, POST / JSON publish, GET /{topic}/json?poll=1, GET /{topic}/raw?poll=1, DELETE /{topic}, GET /health).
+  Primary Consumers: Automated coding agents (Claude Code, Cursor, Codex, shell scripts) using curl, plus humans inspecting conversations via a minimal web UI.
+
+rules:
+  proposal:
+    - 'Explicitly separate MVP curl-messaging features from deferred ntfy.sh features.'
+    - 'Default to fail-closed authentication (API_TOKEN required unless ALLOW_ANONYMOUS=true).'
+    - 'Include concrete curl examples using Authorization: Bearer headers (never ?auth= query params) under the /agentntfy subpath.'
+  specs:
+    - 'Use RFC 2119 keywords (MUST, SHALL, SHOULD, MAY).'
+    - 'Every requirement must include at least one testable Given/When/Then scenario.'
+    - 'Explicitly specify Varnish cache-bypass headers, RFC 9218 Priority header handling, subpath BASE_PATH handling, cursor/filter ordering, XSS escaping, and DoS limits.'
+  design:
+    - 'Strictly target PHP 8.0.10: NEVER use fsync(), readonly properties/classes, enums, array_is_list(), never return types, intersection types, first-class callables, or Random\Randomizer.'
+    - 'Document split public_html/agentntfy deployment, .htaccess Authorization forwarding + RewriteBase, corrupt-JSON quarantine recovery, and Docker parity setup.'
+    - 'Keep JsonTopicRepository behind TopicRepositoryInterface for future pdo_mysql swap if needed.'
+  tasks:
+    - 'Keep tasks small, ordered, and mapped to exact file paths.'
+    - 'Ban php -S single-threaded concurrency false positives; require Docker php:8.0-apache + Varnish parity testing and live host verification.'
