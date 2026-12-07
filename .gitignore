@@ -8,3 +8,5 @@ agentntfy_app/config/local.php
 .DS_Store
 .deploy/
 agentntfy_app/storage/ratelimit/*.json
+agentntfy_app/storage/tokens.json
+agentntfy_app/storage/tokens.json.*.tmp

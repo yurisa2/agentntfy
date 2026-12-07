@@ -9,6 +9,10 @@ class Message
     private const MAX_TITLE_BYTES = 256;
     private const MAX_TAGS = 16;
     private const MAX_TAG_LENGTH = 32;
+    public const MAX_NAME_CHARS = 64;   // sender and agent names
+    public const MAX_DATA_BYTES = 8192;
+    /** Optional fields, in output order. */
+    public const EXTRA_FIELDS = ['sender', 'reply_to', 'sequence_id', 'idempotency_key', 'data'];
 
     private string $id;
     private int $time;
@@ -18,7 +22,13 @@ class Message
     private ?string $title;
     private int $priority;
     private array $tags;
+    /** @var array<string, mixed> validated optional fields (see EXTRA_FIELDS) */
+    private array $extra;
 
+    /**
+     * $extra holds already-validated optional fields (sender, reply_to, sequence_id,
+     * idempotency_key, data); use the validate*() helpers before passing them.
+     */
     public function __construct(
         string $topic,
         string $message,
@@ -26,7 +36,8 @@ class Message
         int $priority = 3,
         array $tags = [],
         ?string $id = null,
-        ?int $time = null
+        ?int $time = null,
+        array $extra = []
     ) {
         $this->id = $id ?? self::generateId();
         $this->time = $time ?? time();
@@ -36,6 +47,84 @@ class Message
         $this->title = self::sanitizeTitle($title);
         $this->priority = ($priority >= 1 && $priority <= 5) ? $priority : 3;
         $this->tags = self::sanitizeTags($tags);
+        $this->extra = [];
+        foreach (self::EXTRA_FIELDS as $field) {
+            if (isset($extra[$field]) && $extra[$field] !== '' && $extra[$field] !== []) {
+                $this->extra[$field] = $extra[$field];
+            }
+        }
+    }
+
+    /** Sender or agent name: 1-64 characters after trimming, no control characters. */
+    public static function validateName(?string $raw): ?string
+    {
+        if ($raw === null) {
+            return null;
+        }
+        $name = trim($raw);
+        $length = function_exists('mb_strlen') ? mb_strlen($name, 'UTF-8') : strlen($name);
+        if ($name === '' || $length > self::MAX_NAME_CHARS
+            || preg_match('/[\x00-\x1F\x7F]/', $name) === 1 || preg_match('//u', $name) !== 1) {
+            throw new InvalidParameterException('invalid name');
+        }
+        return $name;
+    }
+
+    /** reply_to: a message id. */
+    public static function validateReplyTo(?string $raw): ?string
+    {
+        return self::validatePattern($raw, '/^[0-9A-Za-z]{1,64}$/');
+    }
+
+    public static function validateSequenceId(?string $raw): ?string
+    {
+        return self::validatePattern($raw, '/^[A-Za-z0-9_-]{1,64}$/');
+    }
+
+    public static function validateIdempotencyKey(?string $raw): ?string
+    {
+        return self::validatePattern($raw, '/^[A-Za-z0-9_.:-]{1,64}$/');
+    }
+
+    /**
+     * $value must come from json_decode() WITHOUT assoc, so a JSON object is a
+     * stdClass and a list is an array (PHP 8.0 has no array_is_list()). Returns the
+     * object as an associative array, or null for an empty object.
+     *
+     * @param mixed $value
+     */
+    public static function normalizeData($value): ?array
+    {
+        if (!$value instanceof \stdClass) {
+            throw new InvalidParameterException('data must be a JSON object');
+        }
+        $encoded = json_encode($value, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+        if ($encoded === false || strlen($encoded) > self::MAX_DATA_BYTES) {
+            throw new InvalidParameterException('data too large');
+        }
+        $assoc = json_decode($encoded, true);
+        return is_array($assoc) && $assoc !== [] ? $assoc : null;
+    }
+
+    /** X-Data header: raw JSON text that must decode to an object. */
+    public static function dataFromJson(?string $raw): ?array
+    {
+        if ($raw === null || trim($raw) === '') {
+            return null;
+        }
+        return self::normalizeData(json_decode($raw));
+    }
+
+    private static function validatePattern(?string $raw, string $pattern): ?string
+    {
+        if ($raw === null) {
+            return null;
+        }
+        $value = trim($raw);
+        if (preg_match($pattern, $value) !== 1) {
+            throw new InvalidParameterException('invalid value');
+        }
+        return $value;
     }
 
     /** 12-char [0-9A-Za-z] ID from random_bytes(), using rejection sampling to avoid modulo bias. */
@@ -184,6 +273,6 @@ class Message
         if (!empty($this->tags)) {
             $out['tags'] = $this->tags;
         }
-        return $out;
+        return $out + $this->extra;
     }
 }

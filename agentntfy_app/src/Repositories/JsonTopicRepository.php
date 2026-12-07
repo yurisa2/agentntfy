@@ -9,8 +9,14 @@ use RuntimeException;
 /**
  * One JSON file per topic (storage/topics/{topic}.json), PHP 8.0.10 compatible.
  *
- * - Writes hold flock(LOCK_EX) on storage/locks/{topic}.lock and replace the file
- *   atomically (temp file + fflush + fclose + rename; fsync() does not exist in 8.0).
+ * The file is a topic document: {topic, updated_at, messages[]} plus the optional
+ * coordination keys state, state_version, state_updated_at and presence[]. Old
+ * files without those keys read fine.
+ *
+ * - Every write goes through mutate(): flock(LOCK_EX) on storage/locks/{topic}.lock,
+ *   read the whole document, change it, replace the file atomically (temp file +
+ *   fflush + fclose + rename; fsync() does not exist in 8.0). So a publish never
+ *   drops state or presence, and claims/sequence updates/idempotency are race-free.
  * - Creating a topic additionally holds storage/locks/.create.lock so MAX_TOPICS
  *   cannot be overshot and rejected topics leave no files behind.
  * - Reads take no lock: rename() means readers see a whole old or whole new file.
@@ -28,6 +34,7 @@ class JsonTopicRepository implements TopicRepositoryInterface
     private const CREATE_LOCK = '.create.lock';
     private const LOCK_RETRIES = 50;
     private const ORPHAN_LOCK_AGE = 3600; // seconds before a topic-less lock file is collected
+    private const DURATION_SECONDS = ['s' => 1, 'm' => 60, 'h' => 3600, 'd' => 86400];
 
     private string $topicsDir;
     private string $locksDir;
@@ -57,10 +64,15 @@ class JsonTopicRepository implements TopicRepositoryInterface
         };
     }
 
+    private function now(): int
+    {
+        return (int) ($this->clock)();
+    }
+
     /** Unix time before which messages are expired, or null when MESSAGE_TTL is off. */
     private function expiryCutoff(): ?int
     {
-        return $this->messageTtl > 0 ? (int) ($this->clock)() - $this->messageTtl : null;
+        return $this->messageTtl > 0 ? $this->now() - $this->messageTtl : null;
     }
 
     /**
@@ -119,80 +131,162 @@ class JsonTopicRepository implements TopicRepositoryInterface
         return true;
     }
 
-    public function append(string $topic, Message $message): array
+    public function exists(string $topic): bool
     {
-        $topicFile = $this->topicFile($topic);
-        $createLock = null;
-
-        try {
-            if (!is_file($topicFile)) {
-                $createLock = $this->lock(self::CREATE_LOCK);
-                if (!is_file($topicFile) && $this->countTopics() >= $this->maxTopics && $this->messageTtl > 0) {
-                    $this->purgeExpiredTopics();
-                }
-                if (!is_file($topicFile) && $this->countTopics() >= $this->maxTopics) {
-                    throw new TopicLimitException('Maximum topic limit reached');
-                }
-            }
-
-            $topicLock = $this->lock($topic . '.lock');
-            try {
-                $messages = $this->dropExpired($this->readMessages($topic, true) ?? []);
-                $record = $message->toArray();
-                $messages[] = $record;
-                if (count($messages) > $this->maxMessagesPerTopic) {
-                    $messages = array_slice($messages, -$this->maxMessagesPerTopic);
-                }
-                $this->writeAtomically($topic, [
-                    'topic'      => $topic,
-                    'updated_at' => time(),
-                    'messages'   => array_values($messages),
-                ]);
-            } finally {
-                $this->unlock($topicLock);
-            }
-        } finally {
-            if ($createLock !== null) {
-                $this->unlock($createLock);
-            }
-        }
-        $this->maybeCollectOrphanedLocks();
-        return $record;
+        return is_file($this->topicFile($topic));
     }
 
-    public function getMessages(string $topic, string $since = 'all', array $filters = []): array
+    /**
+     * Locked read-modify-write of one topic document. $fn receives the document
+     * (messages already stripped of expired ones) and returns [result, newDocument];
+     * a null newDocument means "nothing to write". With $create = false a missing
+     * topic throws TopicNotFoundException; with true it is created under the create
+     * lock and MAX_TOPICS (TopicLimitException).
+     *
+     * @return mixed the result $fn returned
+     */
+    private function mutate(string $topic, bool $create, callable $fn)
     {
-        if (!is_file($this->topicFile($topic))) {
-            return [];
-        }
-
-        $messages = $this->readMessages($topic, false);
-        if ($messages === null) {
-            // Possibly corrupt: re-check under the topic lock before quarantining,
-            // so a file a writer just replaced is never moved aside.
-            $topicLock = $this->lock($topic . '.lock');
+        $topicFile = $this->topicFile($topic);
+        for ($attempt = 0; ; $attempt++) {
+            $needsCreate = !is_file($topicFile);
+            if ($needsCreate && !$create) {
+                throw new TopicNotFoundException('Topic not found: ' . $topic);
+            }
+            $createLock = $needsCreate ? $this->lock(self::CREATE_LOCK) : null;
             try {
-                $messages = $this->readMessages($topic, true) ?? [];
+                if ($needsCreate && !is_file($topicFile)) {
+                    if ($this->countTopics() >= $this->maxTopics && $this->messageTtl > 0) {
+                        $this->purgeExpiredTopics();
+                    }
+                    if (!is_file($topicFile) && $this->countTopics() >= $this->maxTopics) {
+                        throw new TopicLimitException('Maximum topic limit reached');
+                    }
+                }
+
+                $topicLock = $this->lock($topic . '.lock');
+                try {
+                    if (!is_file($topicFile) && $createLock === null) {
+                        // Deleted between our check and the lock: start over so creation
+                        // goes through the create lock (or report it missing).
+                        if (!$create) {
+                            throw new TopicNotFoundException('Topic not found: ' . $topic);
+                        }
+                        if ($attempt < 3) {
+                            continue;
+                        }
+                    }
+                    $doc = $this->readDocument($topic, true) ?? self::emptyDocument();
+                    $doc['messages'] = $this->dropExpired($doc['messages']);
+                    [$result, $newDoc] = $fn($doc);
+                    if (is_array($newDoc)) {
+                        $newDoc['topic'] = $topic;
+                        $newDoc['updated_at'] = time();
+                        $newDoc['messages'] = array_values($newDoc['messages']);
+                        $this->writeAtomically($topic, $newDoc);
+                    }
+                } finally {
+                    $this->unlock($topicLock);
+                }
             } finally {
-                $this->unlock($topicLock);
+                if ($createLock !== null) {
+                    $this->unlock($createLock);
+                }
+            }
+            $this->maybeCollectOrphanedLocks();
+            return $result;
+        }
+    }
+
+    /**
+     * Publish pipeline (under the topic lock): an idempotency key already stored
+     * returns that message unchanged; a known sequence_id replaces its message
+     * (same id and claim, moved to the end); otherwise append and trim.
+     */
+    public function append(string $topic, Message $message): array
+    {
+        $record = $message->toArray();
+        $max = $this->maxMessagesPerTopic;
+        return $this->mutate($topic, true, static function (array $doc) use ($record, $max): array {
+            $messages = $doc['messages'];
+            $key = $record['idempotency_key'] ?? null;
+            if ($key !== null) {
+                foreach ($messages as $existing) {
+                    if (($existing['idempotency_key'] ?? null) === $key) {
+                        return [$existing, null];
+                    }
+                }
+            }
+            $sequence = $record['sequence_id'] ?? null;
+            if ($sequence !== null) {
+                foreach ($messages as $idx => $existing) {
+                    if (($existing['sequence_id'] ?? null) !== $sequence) {
+                        continue;
+                    }
+                    $updated = $record;
+                    $updated['id'] = $existing['id'];
+                    foreach (['idempotency_key', 'claimed_by', 'claim_expires_at'] as $keep) {
+                        if (!isset($updated[$keep]) && isset($existing[$keep])) {
+                            $updated[$keep] = $existing[$keep];
+                        }
+                    }
+                    unset($messages[$idx]);
+                    $messages[] = $updated;
+                    $doc['messages'] = array_values($messages);
+                    return [$updated, $doc];
+                }
+            }
+            $messages[] = $record;
+            if (count($messages) > $max) {
+                $messages = array_slice($messages, -$max);
+            }
+            $doc['messages'] = $messages;
+            return [$record, $doc];
+        });
+    }
+
+    public function getMessages(string $topic, string $since = 'all', array $filters = [], ?int $limit = null): array
+    {
+        return $this->getMessagesForTopics([$topic], $since, $filters, $limit);
+    }
+
+    /**
+     * One topic keeps storage order; several are merged by (time, id). Then: id
+     * cursor (unknown id = everything) or 1-11 digit timestamp or duration
+     * (30s/10m/2h/1d) -> filters -> 'latest' -> limit (last N).
+     */
+    public function getMessagesForTopics(array $topics, string $since = 'all', array $filters = [], ?int $limit = null): array
+    {
+        // Merge by time; equal times keep each topic's storage (publish) order, and
+        // ties across topics follow the order the topics were listed in.
+        $keyed = [];
+        foreach (array_values($topics) as $topicIdx => $topic) {
+            foreach ($this->readRetained($topic) as $pos => $msg) {
+                $keyed[] = [(int) ($msg['time'] ?? 0), $topicIdx, $pos, $msg];
             }
         }
-
-        $messages = $this->dropExpired($messages);
+        if (count($topics) > 1) {
+            usort($keyed, static function (array $a, array $b): int {
+                return [$a[0], $a[1], $a[2]] <=> [$b[0], $b[1], $b[2]];
+            });
+        }
+        $messages = array_column($keyed, 3);
 
         $since = trim($since);
         if ($since !== '' && $since !== 'all' && $since !== 'latest') {
             if (preg_match('/^\d{1,11}$/', $since) === 1) {
-                $minTime = (int) $since;
-                $messages = array_values(array_filter($messages, static function (array $msg) use ($minTime): bool {
-                    return (int) ($msg['time'] ?? 0) >= $minTime;
-                }));
+                $messages = self::filterFromTime($messages, (int) $since);
             } else {
+                $found = false;
                 foreach ($messages as $idx => $msg) {
                     if ((string) ($msg['id'] ?? '') === $since) {
                         $messages = array_slice($messages, $idx + 1);
+                        $found = true;
                         break;
                     }
+                }
+                if (!$found && preg_match('/^([0-9]{1,9})([smhd])$/', $since, $m) === 1) {
+                    $messages = self::filterFromTime($messages, $this->now() - (int) $m[1] * self::DURATION_SECONDS[$m[2]]);
                 }
                 // Unknown (e.g. evicted) id: keep the whole retained window so agents never stall.
             }
@@ -201,9 +295,120 @@ class JsonTopicRepository implements TopicRepositoryInterface
         $messages = $this->applyFilters($messages, $filters);
 
         if ($since === 'latest') {
-            return $messages === [] ? [] : [end($messages)];
+            $messages = $messages === [] ? [] : [end($messages)];
+        }
+        if ($limit !== null && $limit > 0 && count($messages) > $limit) {
+            $messages = array_slice($messages, -$limit);
         }
         return array_values($messages);
+    }
+
+    public function claim(string $topic, string $id, string $agent, int $ttl): array
+    {
+        $now = $this->now();
+        return $this->mutate($topic, false, static function (array $doc) use ($id, $agent, $ttl, $now): array {
+            foreach ($doc['messages'] as $idx => $msg) {
+                if ((string) ($msg['id'] ?? '') !== $id) {
+                    continue;
+                }
+                $holder = $msg['claimed_by'] ?? null;
+                $expires = (int) ($msg['claim_expires_at'] ?? 0);
+                if (is_string($holder) && $holder !== $agent && $expires >= $now) {
+                    return [['status' => 'conflict', 'claimed_by' => $holder, 'claim_expires_at' => $expires], null];
+                }
+                $msg['claimed_by'] = $agent;
+                $msg['claim_expires_at'] = $now + $ttl;
+                $doc['messages'][$idx] = $msg;
+                return [['status' => 'ok', 'message' => $msg], $doc];
+            }
+            return [['status' => 'message_not_found'], null];
+        });
+    }
+
+    public function getState(string $topic): array
+    {
+        $doc = $this->readDocumentForRead($topic);
+        return self::stateView($doc);
+    }
+
+    public function putState(string $topic, array $state, ?string $expectedVersion): array
+    {
+        $now = $this->now();
+        return $this->mutate($topic, true, static function (array $doc) use ($state, $expectedVersion, $now): array {
+            $version = (int) ($doc['state_version'] ?? 0);
+            if ($expectedVersion !== null && $expectedVersion !== (string) $version) {
+                return [['status' => 'mismatch'] + self::stateView($doc), null];
+            }
+            $doc['state'] = $state;
+            $doc['state_version'] = $version + 1;
+            $doc['state_updated_at'] = $now;
+            return [['status' => 'ok'] + self::stateView($doc), $doc];
+        });
+    }
+
+    public function getPresence(string $topic, int $ttl): array
+    {
+        $doc = $this->readDocumentForRead($topic);
+        return self::activePresence($doc, $this->now() - $ttl);
+    }
+
+    public function putPresence(string $topic, string $agent, string $status, ?string $task, int $ttl, int $maxAgents): array
+    {
+        $now = $this->now();
+        return $this->mutate($topic, true, static function (array $doc) use ($agent, $status, $task, $ttl, $maxAgents, $now): array {
+            $active = self::activePresence($doc, $now - $ttl);
+            $isNew = true;
+            foreach ($active as $idx => $entry) {
+                if ($entry['agent'] === $agent) {
+                    unset($active[$idx]);
+                    $isNew = false;
+                }
+            }
+            if ($isNew && count($active) >= $maxAgents) {
+                return [['status' => 'full'], null];
+            }
+            $entry = ['agent' => $agent, 'status' => $status, 'last_seen' => $now];
+            if ($task !== null && $task !== '') {
+                $entry['task'] = $task;
+            }
+            $active[] = $entry;
+            $doc['presence'] = array_values($active);
+            return [['status' => 'ok', 'agents' => $doc['presence']], $doc];
+        });
+    }
+
+    /** @return array{version: int, updated_at: ?int, state: array} */
+    private static function stateView(array $doc): array
+    {
+        return [
+            'version'    => (int) ($doc['state_version'] ?? 0),
+            'updated_at' => isset($doc['state_updated_at']) ? (int) $doc['state_updated_at'] : null,
+            'state'      => is_array($doc['state'] ?? null) ? $doc['state'] : [],
+        ];
+    }
+
+    /** @return array<int, array<string, mixed>> presence entries seen at or after $cutoff */
+    private static function activePresence(array $doc, int $cutoff): array
+    {
+        $out = [];
+        foreach (is_array($doc['presence'] ?? null) ? $doc['presence'] : [] as $entry) {
+            if (is_array($entry) && isset($entry['agent']) && is_string($entry['agent'])
+                && (int) ($entry['last_seen'] ?? 0) >= $cutoff) {
+                $out[] = $entry;
+            }
+        }
+        return $out;
+    }
+
+    /**
+     * @param array<int, array<string, mixed>> $messages
+     * @return array<int, array<string, mixed>>
+     */
+    private static function filterFromTime(array $messages, int $minTime): array
+    {
+        return array_values(array_filter($messages, static function (array $msg) use ($minTime): bool {
+            return (int) ($msg['time'] ?? 0) >= $minTime;
+        }));
     }
 
     public function listTopics(): array
@@ -267,8 +472,8 @@ class JsonTopicRepository implements TopicRepositoryInterface
 
     /**
      * Deletes lock files whose topic file is gone and that are older than
-     * ORPHAN_LOCK_AGE. The glob skips the dotfile .create.lock. Busy locks are
-     * skipped; r+ never recreates a file and gives NFS a writable handle for LOCK_EX.
+     * ORPHAN_LOCK_AGE. The glob skips dotfiles (.create.lock, .tokens.lock). Busy
+     * locks are skipped; r+ never recreates a file and gives NFS a writable handle.
      */
     private function collectOrphanedLocks(): void
     {
@@ -347,36 +552,68 @@ class JsonTopicRepository implements TopicRepositoryInterface
         fclose($fp);
     }
 
+    /** @return array{messages: array} */
+    private static function emptyDocument(): array
+    {
+        return ['messages' => []];
+    }
+
+    /** Messages of one topic with expired ones dropped ([] when the topic does not exist). */
+    private function readRetained(string $topic): array
+    {
+        if (!is_file($this->topicFile($topic))) {
+            return [];
+        }
+        return $this->dropExpired($this->readDocumentForRead($topic)['messages']);
+    }
+
+    /** Lock-free read; an unparseable file is re-checked (and quarantined) under the topic lock. */
+    private function readDocumentForRead(string $topic): array
+    {
+        $doc = $this->readDocument($topic, false);
+        if ($doc === null) {
+            // Possibly corrupt: re-check under the topic lock before quarantining,
+            // so a file a writer just replaced is never moved aside.
+            $topicLock = $this->lock($topic . '.lock');
+            try {
+                $doc = $this->readDocument($topic, true) ?? self::emptyDocument();
+            } finally {
+                $this->unlock($topicLock);
+            }
+        }
+        return $doc;
+    }
+
     /**
-     * Returns the topic's messages, [] for a missing/empty file, or null when the
-     * file is unparseable and $locked is false. When $locked is true (caller holds
-     * the topic lock) an unparseable file is quarantined and [] is returned.
-     *
-     * @return array<int, array<string, mixed>>|null
+     * Returns the topic document (messages always a list; empty document for a
+     * missing file), or null when the file is unparseable and $locked is false.
+     * When $locked is true (caller holds the topic lock) an unparseable file is
+     * quarantined and an empty document is returned.
      */
-    private function readMessages(string $topic, bool $locked): ?array
+    private function readDocument(string $topic, bool $locked): ?array
     {
         $file = $this->topicFile($topic);
         if (!is_file($file)) {
-            return [];
+            return self::emptyDocument();
         }
         $raw = @file_get_contents($file);
         if ($raw === false) {
             if (!is_file($file)) {
-                return [];
+                return self::emptyDocument();
             }
             throw new RuntimeException('Unable to read topic file for ' . $topic);
         }
 
         $decoded = json_decode($raw, true);
         if (is_array($decoded) && isset($decoded['messages']) && is_array($decoded['messages'])) {
-            return array_values($decoded['messages']);
+            $decoded['messages'] = array_values($decoded['messages']);
+            return $decoded;
         }
         if (!$locked) {
             return null;
         }
         $this->quarantine($topic, $file);
-        return [];
+        return self::emptyDocument();
     }
 
     private function quarantine(string $topic, string $file): void
@@ -412,6 +649,9 @@ class JsonTopicRepository implements TopicRepositoryInterface
     }
 
     /**
+     * Filters: tags (all must match, case-insensitive), priorities (any), and exact
+     * title, sender and reply_to.
+     *
      * @param array<int, array<string, mixed>> $messages
      * @return array<int, array<string, mixed>>
      */
@@ -419,15 +659,22 @@ class JsonTopicRepository implements TopicRepositoryInterface
     {
         $reqTags = $filters['tags'] ?? [];
         $reqPriorities = $filters['priorities'] ?? [];
-        $reqTitle = $filters['title'] ?? null;
+        $exact = [];
+        foreach (['title', 'sender', 'reply_to'] as $field) {
+            if (isset($filters[$field]) && $filters[$field] !== null) {
+                $exact[$field] = (string) $filters[$field];
+            }
+        }
 
-        if ($reqTags === [] && $reqPriorities === [] && $reqTitle === null) {
+        if ($reqTags === [] && $reqPriorities === [] && $exact === []) {
             return $messages;
         }
 
-        return array_values(array_filter($messages, static function (array $msg) use ($reqTags, $reqPriorities, $reqTitle): bool {
-            if ($reqTitle !== null && (string) ($msg['title'] ?? '') !== $reqTitle) {
-                return false;
+        return array_values(array_filter($messages, static function (array $msg) use ($reqTags, $reqPriorities, $exact): bool {
+            foreach ($exact as $field => $value) {
+                if ((string) ($msg[$field] ?? '') !== $value) {
+                    return false;
+                }
             }
             if ($reqPriorities !== [] && !in_array((int) ($msg['priority'] ?? 3), $reqPriorities, true)) {
                 return false;

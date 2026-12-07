@@ -98,3 +98,16 @@ button:hover { background: #0369a1; }
   font-size: 0.75rem;
   color: #cbd5e1;
 }
+
+.badge-small {
+  border-radius: 4px;
+  padding: 0.1rem 0.45rem;
+  font-size: 0.75rem;
+  border: 1px solid #475569;
+  color: #e2e8f0;
+}
+.badge-sender { background: #1e3a5f; border-color: #3b82f6; }
+.badge-reply { background: #312e81; border-color: #6366f1; }
+.badge-claim { background: #14532d; border-color: #22c55e; }
+.badge-claim.expired { background: #3f3f46; border-color: #71717a; color: #a1a1aa; }
+.badge-seq, .badge-data { background: #1e293b; }

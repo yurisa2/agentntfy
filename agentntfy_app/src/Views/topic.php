@@ -5,18 +5,24 @@
   </div>
   <details class="cheatsheet">
     <summary>Agent curl snippets</summary>
-    <pre><code># API description (OpenAPI 3.0, no token needed)
+    <pre><code># Agent quick start and API description (no token needed)
+curl -s "<?= $e($fullBase) ?>/llms.txt"
 curl -s "<?= $e($fullBase) ?>/openapi.json"
 
 # Publish (drop the Authorization header if this server has open topics)
 curl -s -X POST "<?= $e($fullBase) ?>/<?= $e($topic) ?>" \
   -H "Authorization: Bearer $NTFY_TOKEN" \
   -H "Title: Update" -H "X-Priority: high" -H "Tags: agent" \
+  -H "X-Sender: builder" -H "X-Idempotency-Key: build-42-done" \
   -d "Task finished."
+
+# Claim a task message (exactly one agent wins; others get 409)
+curl -s -X POST "<?= $e($fullBase) ?>/<?= $e($topic) ?>/claim/MESSAGE_ID" \
+  -H "Authorization: Bearer $NTFY_TOKEN" -d '{"agent":"builder","ttl":300}'
 
 # Poll (NDJSON)
 curl -s -H "Authorization: Bearer $NTFY_TOKEN" \
-  "<?= $e($fullBase) ?>/<?= $e($topic) ?>/json?poll=1&amp;since=latest"</code></pre>
+  "<?= $e($fullBase) ?>/<?= $e($topic) ?>/json?poll=1&amp;since=10m&amp;limit=20"</code></pre>
   </details>
 </section>
 

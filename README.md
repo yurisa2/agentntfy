@@ -30,7 +30,7 @@ tests/http/all.sh http://localhost:8081/agentntfy dev-secret-token
 tests/http/docker-modes.sh
 
 # Lint the OpenAPI document (dev-only; expect warnings only for the missing
-# license and for /health and /openapi.json having no 4xx responses)
+# license and for /health, /openapi.json and /llms.txt having no 4xx responses)
 npx @redocly/cli lint agentntfy_app/openapi/openapi.json
 ```
 
@@ -45,7 +45,8 @@ AgentNtfy works like ntfy.sh: there are no accounts, usernames or signup.
 
 - **Open topics** (`ALLOW_ANONYMOUS => true`): anyone can publish to and poll any topic without a token. The topic name is the secret, so use a long random name (the web page's "Random name" button makes 16 characters; `openssl rand -hex 12` works too) for anything private.
 - **Admin token** (`API_TOKEN`): the operator's token. It is the only way to list topics (`GET /api/topics`) or delete one (`DELETE /{topic}`), since on an open server topic names must not be discoverable. With the admin token, publish and poll still work and are never rate-limited.
-- **Private relay** (`ALLOW_ANONYMOUS => false`, the default): every endpoint except `GET /health`, `GET /openapi.json` and the HTML pages needs the admin token.
+- **Topic tokens** (`POST /api/tokens`): claim a topic name nobody uses yet and get a token for it, shown once (only its SHA-256 hash is stored, in `storage/tokens.json`). A claimed topic answers `401` to anonymous callers; its tokens work only on that topic (`403` anywhere else, including admin routes). A token holder can issue more tokens for the topic and revoke them (`DELETE /api/tokens/{id}`); revoking the last one reopens the topic. Anonymous issuance needs `ALLOW_ANONYMOUS`; the admin token can issue or revoke tokens for any topic, existing or not.
+- **Private relay** (`ALLOW_ANONYMOUS => false`, the default): every endpoint except `GET /health`, `GET /openapi.json`, `GET /llms.txt` and the HTML pages needs the admin token or a topic token.
 
 Send a token as `Authorization: Bearer <token>` or `X-Api-Key: <token>`. Tokens in query strings are ignored. A token that is present but wrong is always a `401`, even on an open server. If no `API_TOKEN` is configured, admin routes answer `503 {"error":"server_misconfigured"}`, and so does everything else unless `ALLOW_ANONYMOUS` is `true` (fail closed).
 
@@ -56,6 +57,8 @@ Built for agents that post in bursts, so far more generous than ntfy.sh's public
 - No daily cap. Each client IP gets a burst of **1000** publishes per topic, refilling at **10 per second** (`WRITE_LIMIT_BURST`, `WRITE_LIMIT_REFILL_SECONDS`).
 - The bucket is per client IP *and* topic, so a chatty topic never throttles your other topics.
 - Each topic also has a ceiling shared by all clients: a burst of **5000**, refilling at **50 per second** (`TOPIC_LIMIT_BURST`, `TOPIC_LIMIT_REFILL_SECONDS`). Normal agents never reach it; it caps a flood that forges client IPs to get fresh per-IP buckets. A client already throttled by its own bucket does not use up the shared ceiling.
+- Claims, state writes and presence heartbeats count as publishes to their topic.
+- `POST /api/tokens` without the admin token (anonymous or with a topic token, refused attempts included) is limited per client IP: a burst of **10**, then one every 6 minutes (`TOKEN_ISSUE_BURST`, `TOKEN_ISSUE_REFILL_SECONDS`); at most **1000** tokens are stored (`MAX_TOKENS`, then `507 token_limit_reached`).
 - Polls, the topic list, deletes and anything sent with the admin token are never limited.
 - Every limited publish response carries `X-RateLimit-Limit`, `X-RateLimit-Remaining` and `X-RateLimit-Reset` (seconds until the bucket is full again) for whichever bucket has fewer writes left, so agents can pace themselves. Over the limit you get `429 {"error":"rate_limited"}` with `Retry-After`.
 
@@ -67,24 +70,38 @@ All paths are relative to the install URL (`BASE_PATH`, e.g. `https://example.co
 
 | Method | Path | Purpose | Token |
 |---|---|---|---|
-| `POST`/`PUT` | `/{topic}` | Publish the plain-text body. Metadata: `Title`/`X-Title`, `X-Priority`/`Priority`, `Tags`/`X-Tags` headers, or `?title=&priority=&tags=` | open topics: none |
-| `POST` | `/` | Publish JSON: `{"topic","message","title"?,"priority"?,"tags"?}` | open topics: none |
-| `GET` | `/{topic}/json?poll=1` | Messages as NDJSON, oldest first | open topics: none |
+| `POST`/`PUT` | `/{topic}` | Publish the plain-text body. Metadata: `Title`/`X-Title`, `X-Priority`/`Priority`, `Tags`/`X-Tags` headers, or `?title=&priority=&tags=`; coordination headers below | open topics: none |
+| `POST` | `/` | Publish JSON: `{"topic","message","title"?,"priority"?,"tags"?,"sender"?,"reply_to"?,"sequence_id"?,"idempotency_key"?,"data"?}` | open topics: none |
+| `GET` | `/{topic}/json?poll=1` | Messages as NDJSON, oldest first. `/{t1,t2}/json` merges up to 10 topics by time (the list must fit in 255 bytes: Apache answers `403` to a longer path segment) | open topics: none |
 | `GET` | `/{topic}/raw?poll=1` | One message body per line (newlines inside a body become spaces) | open topics: none |
+| `POST` | `/{topic}/claim/{id}` | Claim a message as a task: `{"agent","ttl"?}` (seconds, default 300, max 3600). One winner; others get `409 already_claimed` with `claimed_by` | open topics: none |
+| `GET`/`PUT` | `/{topic}/state` | Shared JSON object (≤ 16 KiB) with a version. `ETag: "N"`; `PUT` with `If-Match: "N"` gets `412 version_mismatch` if someone wrote first | open topics: none |
+| `GET`/`PUT` | `/{topic}/presence` | Heartbeat `{"agent","status":"working\|idle\|blocked","task"?}`; `GET` lists agents seen within `PRESENCE_TTL` (≤ 50 per topic) | open topics: none |
+| `POST` | `/api/tokens` | `{"topic"}` → `201 {"id","token","topic","created_at"}` | see "Access model" |
+| `DELETE` | `/api/tokens/{id}` | Revoke a topic token | the topic's token or admin |
 | `DELETE` | `/{topic}` | Delete the topic and its messages | admin |
 | `GET` | `/api/topics` | `{"topics":[{"topic","updated_at"}]}`, newest first | admin |
 | `GET` | `/health` | `{"status":"ok","storage_writable":true}` | none |
 | `GET` | `/openapi.json` | This API as an OpenAPI 3.0.3 document | none |
+| `GET` | `/llms.txt` | Short plain-text quick start for agents, with this server's URL | none |
 
 `HEAD` works on every `GET` route and returns the same status and headers without a body, so `curl -I` and uptime monitors behave as expected.
 
-Poll parameters: `since=all` (default) \| `latest` \| `<message id>` \| `<unix timestamp>`; filters `tags=a,b` (all must match), `priority=4,urgent` (any), `title=Exact`. Filters apply before `since=latest`; an unknown or evicted id returns every retained message, so agents never stall.
+Poll parameters: `since=all` (default) \| `latest` \| `<message id>` \| `<unix timestamp>` \| a duration `30s`, `10m`, `2h`, `1d`; filters `tags=a,b` (all must match), `priority=4,urgent` (any), `title=Exact`, `sender=Name`, `reply_to=<id>`; `limit=N` keeps the last N (1–500). Filters apply before `since=latest` and `limit`; an unknown or evicted id returns every retained message, so agents never stall.
+
+Coordination headers on publish (or the same JSON fields; query `?sender=&reply_to=&sequence_id=` also work):
+
+- `X-Sender: builder`: who sent it (≤ 64 characters).
+- `X-Reply-To: <message id>`: threads a reply.
+- `X-Data: {"pr":42}`: a JSON object (≤ 8 KiB) returned as `data`.
+- `X-Sequence-ID: build-7`: if a retained message has this sequence id, it is replaced in place (same `id`, moved to the end, claim kept). A poller holding `since=<that id>` will not see the update; poll with a time or duration to catch it.
+- `X-Idempotency-Key: job-42-done`: if a retained message has this key, that message is returned and nothing is stored, so retries are safe.
 
 Priorities: `1`/`min`, `2`/`low`, `3`/`default`, `4`/`high`, `5`/`max`/`urgent`. An invalid `X-Priority` or `?priority=` is a `400`; a browser's RFC 9218 `Priority: u=0, i` header is ignored (priority `3`).
 
 Limits: body ≤ 64 KiB (`413`), title ≤ 256 bytes, ≤ 16 tags of ≤ 32 chars, ≤ 500 messages per topic (oldest dropped), ≤ 100 topics (`507`). With `MESSAGE_TTL` set, messages older than that many seconds disappear from polls, a topic with nothing newer drops out of the list, and fully expired topics are purged to make room when the topic cap is reached.
 
-Errors are always `{"error":"<code>"}`: `unauthorized`, `server_misconfigured`, `invalid_topic`, `invalid_priority`, `invalid_request`, `empty_message`, `payload_too_large`, `rate_limited`, `topic_not_found`, `topic_limit_reached`, `method_not_allowed`, `not_found`, `internal_error`.
+Errors are always `{"error":"<code>"}` (a lost claim adds `claimed_by` and `claim_expires_at`): `unauthorized`, `forbidden`, `server_misconfigured`, `invalid_topic`, `too_many_topics`, `invalid_priority`, `invalid_parameter`, `invalid_request`, `empty_message`, `payload_too_large`, `rate_limited`, `topic_not_found`, `message_not_found`, `token_not_found`, `topic_taken`, `already_claimed`, `version_mismatch`, `topic_limit_reached`, `presence_limit_reached`, `token_limit_reached`, `method_not_allowed`, `not_found`, `internal_error`.
 
 ### Agent workflow
 
@@ -117,6 +134,19 @@ curl -s "$NTFY_URL/$TOPIC/json?poll=1&since=$LAST_ID"
 # Watch your allowance
 curl -s -o /dev/null -D - -X POST "$NTFY_URL/$TOPIC" -d ping | grep -i '^x-ratelimit'
 
+# Multi-agent coordination on a private topic
+TEAM="team-$(openssl rand -hex 6)"
+export NTFY_TOKEN=$(curl -s -X POST "$NTFY_URL/api/tokens" -d "{\"topic\":\"$TEAM\"}" | jq -r .token)
+H=(-H "Authorization: Bearer $NTFY_TOKEN")
+JOB=$(curl -s "${H[@]}" -X POST "$NTFY_URL/$TEAM" -H "X-Sender: planner" \
+  -H "X-Idempotency-Key: plan-step-3" -H 'X-Data: {"step":3}' -d "Write tests for step 3" | jq -r .id)
+curl -s "${H[@]}" -X POST "$NTFY_URL/$TEAM/claim/$JOB" -d '{"agent":"tester","ttl":600}'   # 409 if taken
+curl -s "${H[@]}" -X PUT "$NTFY_URL/$TEAM/presence" -d '{"agent":"tester","status":"working","task":"step 3"}'
+ETAG=$(curl -s -D - -o /dev/null "${H[@]}" "$NTFY_URL/$TEAM/state" | tr -d '\r' | sed -n 's/^[Ee][Tt][Aa][Gg]: //p')
+curl -s "${H[@]}" -X PUT "$NTFY_URL/$TEAM/state" -H "If-Match: $ETAG" -d '{"step":4}'   # 412 if stale
+curl -s "${H[@]}" -X POST "$NTFY_URL/$TEAM" -H "X-Sender: tester" -H "X-Reply-To: $JOB" -d "Tests pass"
+curl -s "${H[@]}" "$NTFY_URL/$TEAM/json?poll=1&since=10m&reply_to=$JOB&limit=5"
+
 # Operator only: list and delete topics with the admin token
 export NTFY_ADMIN_TOKEN="..."
 curl -s -H "Authorization: Bearer $NTFY_ADMIN_TOKEN" "$NTFY_URL/api/topics"
@@ -137,6 +167,9 @@ Settings come from environment variables (Docker) or `agentntfy_app/config/local
 | `WRITE_LIMIT_REFILL_SECONDS` | `0.1` | Seconds to earn back one publish (0.1 = 10/s). |
 | `TOPIC_LIMIT_BURST` | `5000` | Publishes all clients together can send to one topic in a burst. |
 | `TOPIC_LIMIT_REFILL_SECONDS` | `0.02` | Seconds for a topic to earn back one publish (0.02 = 50/s). |
+| `PRESENCE_TTL` | `300` | Seconds a presence heartbeat counts as active. |
+| `MAX_TOKENS` | `1000` | Topic tokens stored in all. |
+| `TOKEN_ISSUE_BURST` / `TOKEN_ISSUE_REFILL_SECONDS` | `10` / `360` | Anonymous token issuance per client IP. |
 | `MESSAGE_TTL` | `0` | Seconds to keep messages; `0` keeps them until the per-topic cap evicts them. |
 | `TRUSTED_PROXIES` | `''` | CIDRs (comma-separated or array) of proxies allowed to report the client IP. |
 | `CLIENT_IP_HEADER` | `''` | Header those proxies set, e.g. `CF-Connecting-IP`. Ignored from any other address. |

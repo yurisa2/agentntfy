@@ -3,77 +3,53 @@ declare(strict_types=1);
 
 namespace AgentNtfy\Controllers;
 
-use AgentNtfy\Core\RateLimiter;
+use AgentNtfy\Core\Auth;
 use AgentNtfy\Core\Request;
 use AgentNtfy\Core\Response;
 use AgentNtfy\Core\Router;
+use AgentNtfy\Core\WriteLimits;
+use AgentNtfy\Models\InvalidParameterException;
 use AgentNtfy\Models\InvalidPriorityException;
 use AgentNtfy\Models\Message;
 use AgentNtfy\Repositories\TopicLimitException;
 use AgentNtfy\Repositories\TopicRepositoryInterface;
 
-/** ntfy-compatible publish/poll API plus health, delete and topic listing. */
+/** ntfy-compatible publish/poll API plus health, delete, topic listing and the OpenAPI document. */
 class MessageController
 {
+    /** Routes whose security becomes optional in the served document when ALLOW_ANONYMOUS is on. */
+    private const OPEN_OPERATIONS = [
+        ['/', 'post'], ['/{topic}', 'post'], ['/{topic}', 'put'], ['/{topic}/json', 'get'], ['/{topic}/raw', 'get'],
+        ['/{topic}/claim/{id}', 'post'], ['/{topic}/state', 'get'], ['/{topic}/state', 'put'],
+        ['/{topic}/presence', 'get'], ['/{topic}/presence', 'put'], ['/api/tokens', 'post'],
+    ];
+
     private TopicRepositoryInterface $repo;
     private string $basePath;
     private string $openApiPath;
-    private ?RateLimiter $writeLimiter;
-    private string $clientIp;
+    private ?WriteLimits $writeLimits;
     private bool $allowAnonymous;
-    private ?RateLimiter $topicLimiter;
+    private int $maxMessages;
 
     public function __construct(
         TopicRepositoryInterface $repo,
         string $basePath = '',
         string $openApiPath = '',
-        ?RateLimiter $writeLimiter = null,
-        string $clientIp = '',
+        ?WriteLimits $writeLimits = null,
         bool $allowAnonymous = false,
-        ?RateLimiter $topicLimiter = null
+        int $maxMessages = 500
     ) {
         $this->repo = $repo;
         $this->basePath = $basePath;
         $this->openApiPath = $openApiPath;
-        $this->writeLimiter = $writeLimiter;
-        $this->clientIp = $clientIp;
+        $this->writeLimits = $writeLimits;
         $this->allowAnonymous = $allowAnonymous;
-        $this->topicLimiter = $topicLimiter;
+        $this->maxMessages = max(1, $maxMessages);
     }
 
-    /**
-     * Write limits for non-admin publishes: first the bucket per client IP and topic,
-     * then (only if that allowed) the per-topic ceiling shared by all clients, which
-     * forged client IPs can't dodge. Reports the tighter bucket in X-RateLimit-*
-     * headers; sends 429 and returns false when a bucket refuses.
-     */
     private function allowWrite(bool $isAdmin, string $topic): bool
     {
-        if ($isAdmin) {
-            return true;
-        }
-        $state = null;
-        if ($this->writeLimiter !== null) {
-            $state = $this->writeLimiter->consume('write:' . $this->clientIp . ':' . $topic);
-        }
-        if ($this->topicLimiter !== null && ($state === null || $state['retry'] === 0)) {
-            $topicState = $this->topicLimiter->consume('topic:' . $topic);
-            if ($state === null || $topicState['retry'] > 0 || $topicState['remaining'] < $state['remaining']) {
-                $state = $topicState;
-            }
-        }
-        if ($state === null) {
-            return true;
-        }
-        header('X-RateLimit-Limit: ' . $state['limit']);
-        header('X-RateLimit-Remaining: ' . $state['remaining']);
-        header('X-RateLimit-Reset: ' . $state['reset']);
-        if ($state['retry'] > 0) {
-            header('Retry-After: ' . $state['retry']);
-            Response::error('rate_limited', 429);
-            return false;
-        }
-        return true;
+        return $this->writeLimits === null || $this->writeLimits->allow($isAdmin, $topic);
     }
 
     /** GET /openapi.json: the static document with servers[0].url set to BASE_PATH (never Host). */
@@ -89,9 +65,8 @@ class MessageController
         $base = rtrim($this->basePath, '/');
         $doc['servers'] = [['url' => $base === '' ? '/' : $base]];
         if ($this->allowAnonymous) {
-            // Open topics: publish and poll need no credentials; list/delete stay admin-only.
-            $open = [['/', 'post'], ['/{topic}', 'post'], ['/{topic}', 'put'], ['/{topic}/json', 'get'], ['/{topic}/raw', 'get']];
-            foreach ($open as [$path, $method]) {
+            // Open topics: no credentials needed (unless the topic is claimed); list/delete stay admin-only.
+            foreach (self::OPEN_OPERATIONS as [$path, $method]) {
                 if (isset($doc['paths'][$path][$method])) {
                     $doc['paths'][$path][$method]['security'] = [new \stdClass(), ['bearerAuth' => []], ['apiKeyAuth' => []]];
                 }
@@ -145,11 +120,28 @@ class MessageController
             return;
         }
 
-        $this->store($topic, new Message($topic, $body, $title, $priority, Message::parseTagsFromString($rawTags)));
+        try {
+            $extra = [
+                'sender'          => Message::validateName($request->header('x-sender') ?? $request->query('sender')),
+                'reply_to'        => Message::validateReplyTo($request->header('x-reply-to') ?? $request->query('reply_to')),
+                'sequence_id'     => Message::validateSequenceId($request->header('x-sequence-id') ?? $request->query('sequence_id')),
+                'idempotency_key' => Message::validateIdempotencyKey($request->header('x-idempotency-key')),
+                'data'            => Message::dataFromJson($request->header('x-data')),
+            ];
+        } catch (InvalidParameterException $e) {
+            Response::error('invalid_parameter', 400);
+            return;
+        }
+
+        $this->store($topic, new Message($topic, $body, $title, $priority, Message::parseTagsFromString($rawTags), null, null, $extra));
     }
 
-    /** POST / with a JSON body: {"topic","message", optional "title","priority","tags"}. */
-    public function publishJsonRoot(Request $request, bool $isAdmin = false): void
+    /**
+     * POST / with a JSON body: {"topic","message", optional "title","priority","tags",
+     * "sender","reply_to","sequence_id","idempotency_key","data"}. $authorize(topics)
+     * runs once the topic is known and returns the caller, or null after answering.
+     */
+    public function publishJsonRoot(Request $request, callable $authorize): void
     {
         $raw = $this->readBody($request);
         if ($raw === null) {
@@ -171,7 +163,11 @@ class MessageController
             Response::error('invalid_topic', 400);
             return;
         }
-        if (!$this->allowWrite($isAdmin, $topic)) {
+        $caller = $authorize([$topic]);
+        if ($caller === null) {
+            return;
+        }
+        if (!$this->allowWrite($caller['kind'] === Auth::ADMIN, $topic)) {
             return;
         }
 
@@ -194,22 +190,73 @@ class MessageController
         }
         $title = isset($data['title']) && is_string($data['title']) ? $data['title'] : null;
 
-        $this->store($topic, new Message($topic, $data['message'], $title, $priority, $tags));
+        try {
+            $object = json_decode($raw);
+            $extra = [
+                'sender'          => Message::validateName(self::jsonString($data, 'sender') ?? $request->header('x-sender')),
+                'reply_to'        => Message::validateReplyTo(self::jsonString($data, 'reply_to') ?? $request->header('x-reply-to')),
+                'sequence_id'     => Message::validateSequenceId(self::jsonString($data, 'sequence_id') ?? $request->header('x-sequence-id')),
+                'idempotency_key' => Message::validateIdempotencyKey(self::jsonString($data, 'idempotency_key') ?? $request->header('x-idempotency-key')),
+                'data'            => $object instanceof \stdClass && property_exists($object, 'data') && $object->data !== null
+                    ? Message::normalizeData($object->data)
+                    : Message::dataFromJson($request->header('x-data')),
+            ];
+        } catch (InvalidParameterException $e) {
+            Response::error('invalid_parameter', 400);
+            return;
+        }
+
+        $this->store($topic, new Message($topic, $data['message'], $title, $priority, $tags, null, null, $extra));
     }
 
-    public function pollJson(Request $request, string $topic): void
+    /** A JSON string field, null when absent; any non-string value is invalid. */
+    private static function jsonString(array $data, string $field): ?string
     {
-        Response::ndjson($this->repo->getMessages($topic, $request->query('since') ?? 'all', $this->parseFilters($request)));
+        if (!array_key_exists($field, $data) || $data[$field] === null) {
+            return null;
+        }
+        if (!is_string($data[$field])) {
+            throw new InvalidParameterException($field . ' must be a string');
+        }
+        return $data[$field];
     }
 
-    public function pollRaw(Request $request, string $topic): void
+    /** @param array<int, string> $topics */
+    public function pollJson(Request $request, array $topics): void
     {
-        $messages = $this->repo->getMessages($topic, $request->query('since') ?? 'all', $this->parseFilters($request));
+        $messages = $this->poll($request, $topics);
+        if ($messages !== null) {
+            Response::ndjson($messages);
+        }
+    }
+
+    /** @param array<int, string> $topics */
+    public function pollRaw(Request $request, array $topics): void
+    {
+        $messages = $this->poll($request, $topics);
+        if ($messages === null) {
+            return;
+        }
         $out = '';
         foreach ($messages as $msg) {
             $out .= str_replace(["\r\n", "\r", "\n"], ' ', (string) ($msg['message'] ?? '')) . "\n";
         }
         Response::text($out);
+    }
+
+    /** Messages for a poll, or null after sending 400 for a bad limit. */
+    private function poll(Request $request, array $topics): ?array
+    {
+        $limit = null;
+        $rawLimit = $request->query('limit');
+        if ($rawLimit !== null) {
+            $limit = ctype_digit($rawLimit) && strlen($rawLimit) <= 6 ? (int) $rawLimit : 0;
+            if ($limit < 1 || $limit > $this->maxMessages) {
+                Response::error('invalid_parameter', 400);
+                return null;
+            }
+        }
+        return $this->repo->getMessagesForTopics($topics, $request->query('since') ?? 'all', $this->parseFilters($request), $limit);
     }
 
     public function deleteTopic(string $topic): void
@@ -247,7 +294,7 @@ class MessageController
 
     private function parseFilters(Request $request): array
     {
-        $filters = ['tags' => [], 'priorities' => [], 'title' => null];
+        $filters = ['tags' => [], 'priorities' => [], 'title' => null, 'sender' => null, 'reply_to' => null];
 
         $rawTags = $request->query('tags') ?? $request->query('ta');
         if ($rawTags !== null && trim($rawTags) !== '') {
@@ -268,6 +315,12 @@ class MessageController
         $rawTitle = $request->query('title') ?? $request->query('t');
         if ($rawTitle !== null && $rawTitle !== '') {
             $filters['title'] = $rawTitle;
+        }
+        foreach (['sender', 'reply_to'] as $field) {
+            $value = $request->query($field);
+            if ($value !== null && trim($value) !== '') {
+                $filters[$field] = trim($value);
+            }
         }
 
         return $filters;

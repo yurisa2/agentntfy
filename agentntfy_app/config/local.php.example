@@ -16,6 +16,10 @@ return [
     // 'WRITE_LIMIT_REFILL_SECONDS' => 0.1, // ...then 10 publishes/s (no daily cap)
     // 'TOPIC_LIMIT_BURST'      => 5000,  // per-topic ceiling shared by all clients...
     // 'TOPIC_LIMIT_REFILL_SECONDS' => 0.02, // ...then 50 publishes/s per topic
+    // 'PRESENCE_TTL'           => 300,   // seconds a presence heartbeat stays listed
+    // 'MAX_TOKENS'             => 1000,  // topic tokens (claimed topics)
+    // 'TOKEN_ISSUE_BURST'      => 10,    // anonymous claims per client IP...
+    // 'TOKEN_ISSUE_REFILL_SECONDS' => 360, // ...then one every 6 minutes
     // Behind Cloudflare: trust its edges for the real visitor IP.
     // Refresh from https://www.cloudflare.com/ips-v4 and /ips-v6.
     // 'TRUSTED_PROXIES'        => '173.245.48.0/20,103.21.244.0/22,...,2400:cb00::/32,...',

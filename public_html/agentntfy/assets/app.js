@@ -198,11 +198,25 @@
   var seenIds = Object.create(null);
   var polling = false;
 
+  function badge(className, text, title) {
+    var span = document.createElement('span');
+    span.className = 'badge-small ' + className;
+    span.textContent = text;
+    if (title) {
+      span.title = title;
+    }
+    return span;
+  }
+
   function renderMessage(msg) {
-    if (!feed || !msg || !msg.id || seenIds[msg.id]) {
+    if (!feed || !msg || !msg.id) {
       return;
     }
-    seenIds[msg.id] = true;
+    // An X-Sequence-ID update keeps the id: redraw it in place of the old copy.
+    var previous = seenIds[msg.id];
+    if (previous && previous.dataset.version === JSON.stringify(msg)) {
+      return;
+    }
 
     var article = document.createElement('article');
     article.className = 'msg priority-' + String(Number(msg.priority) || 3);
@@ -238,6 +252,36 @@
       article.appendChild(tagsWrap);
     }
 
+    var badges = document.createElement('div');
+    badges.className = 'tags';
+    if (typeof msg.sender === 'string' && msg.sender !== '') {
+      badges.appendChild(badge('badge-sender', 'from ' + msg.sender));
+    }
+    if (typeof msg.reply_to === 'string' && msg.reply_to !== '') {
+      badges.appendChild(badge('badge-reply', '\u21a9 #' + msg.reply_to, 'Reply to message ' + msg.reply_to));
+    }
+    if (typeof msg.claimed_by === 'string' && msg.claimed_by !== '') {
+      var expires = Number(msg.claim_expires_at) || 0;
+      var expired = expires > 0 && expires * 1000 < Date.now();
+      badges.appendChild(badge(expired ? 'badge-claim expired' : 'badge-claim',
+        (expired ? 'claim expired: ' : 'claimed by ') + msg.claimed_by,
+        expires ? 'Until ' + new Date(expires * 1000).toLocaleString() : ''));
+    }
+    if (typeof msg.sequence_id === 'string' && msg.sequence_id !== '') {
+      badges.appendChild(badge('badge-seq', 'seq ' + msg.sequence_id));
+    }
+    if (msg.data && typeof msg.data === 'object') {
+      badges.appendChild(badge('badge-data', 'data', JSON.stringify(msg.data)));
+    }
+    if (badges.childNodes.length > 0) {
+      article.appendChild(badges);
+    }
+
+    article.dataset.version = JSON.stringify(msg);
+    seenIds[msg.id] = article;
+    if (previous && previous.parentNode === feed) {
+      feed.removeChild(previous);
+    }
     feed.appendChild(article);
   }
 

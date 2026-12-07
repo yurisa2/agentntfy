@@ -28,6 +28,17 @@ expect_body_lacks "$SECRET" "inspector does not embed messages"
 expect_body_lacks "secret-title-$RUN_ID" "inspector does not embed titles"
 printf '%s' "$BODY" | grep -q "data-topic=\"$T\"" && pass "data-topic set" || die "data-topic"
 printf '%s' "$BODY" | grep -q "$BASE_PATH_ONLY/$T/json?poll=1" && pass "curl snippet uses BASE_PATH" || die "curl snippet"
+printf '%s' "$BODY" | grep -q "$BASE_PATH_ONLY/llms.txt" && pass "snippet points agents to llms.txt" || die "llms.txt snippet"
+printf '%s' "$BODY" | grep -q "$BASE_PATH_ONLY/$T/claim/MESSAGE_ID" && pass "claim snippet present" || die "claim snippet"
+printf '%s' "$BODY" | grep -q 'placeholder="Admin or topic token (optional)"' && pass "token field accepts topic tokens" || die "token label"
+
+req GET "/assets/app.js"
+expect_status 200 "app.js served"
+expect_body_lacks "innerHTML" "app.js never uses innerHTML"
+expect_body_lacks "insertAdjacentHTML" "app.js never inserts HTML"
+for field in sender reply_to claimed_by claim_expires_at; do
+  printf '%s' "$BODY" | grep -q "msg.$field" && pass "app.js renders $field" || die "app.js lacks $field"
+done
 
 req GET "/bad%20name"; expect_status 400 "invalid topic page rejected"
 req GET "/%3Cscript%3E"; expect_status 400 "markup in topic path rejected"

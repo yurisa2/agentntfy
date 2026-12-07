@@ -17,7 +17,8 @@ function openapi_doc(): array
 /** Concrete request URI for a documented path template. */
 function openapi_uri(string $path): string
 {
-    return '/agentntfy' . str_replace('{topic}', 'doc-probe', $path);
+    $id = strpos($path, '/api/tokens/') === 0 ? 'tok_probe' : 'probeid';
+    return '/agentntfy' . str_replace(['{topic}', '{id}'], ['doc-probe', $id], $path);
 }
 
 const OPENAPI_EXPECTED = [
@@ -28,6 +29,12 @@ const OPENAPI_EXPECTED = [
     '/{topic}'      => ['post', 'put', 'delete'],
     '/{topic}/json' => ['get'],
     '/{topic}/raw'  => ['get'],
+    '/llms.txt'          => ['get'],
+    '/api/tokens'        => ['post'],
+    '/api/tokens/{id}'   => ['delete'],
+    '/{topic}/claim/{id}' => ['post'],
+    '/{topic}/state'     => ['get', 'put'],
+    '/{topic}/presence'  => ['get', 'put'],
 ];
 
 const OPENAPI_HTTP_METHODS = ['get', 'put', 'post', 'delete', 'options', 'head', 'patch', 'trace'];
@@ -99,14 +106,16 @@ return [
                     $names = array_merge($names, array_keys($req));
                 }
                 sort($names);
-                $public = in_array($path, ['/health', '/openapi.json'], true);
+                $public = in_array($path, ['/health', '/openapi.json', '/llms.txt'], true);
                 assert_same($public ? [] : ['apiKeyAuth', 'bearerAuth'], $names, strtoupper($method) . " $path security");
             }
         }
     },
     'served document marks publish/poll optional only in anonymous mode' => function (): void {
-        $open = [['/', 'post'], ['/{topic}', 'post'], ['/{topic}', 'put'], ['/{topic}/json', 'get'], ['/{topic}/raw', 'get']];
-        $adminOnly = [['/api/topics', 'get'], ['/{topic}', 'delete']];
+        $open = [['/', 'post'], ['/{topic}', 'post'], ['/{topic}', 'put'], ['/{topic}/json', 'get'], ['/{topic}/raw', 'get'],
+            ['/{topic}/claim/{id}', 'post'], ['/{topic}/state', 'get'], ['/{topic}/state', 'put'],
+            ['/{topic}/presence', 'get'], ['/{topic}/presence', 'put'], ['/api/tokens', 'post']];
+        $adminOnly = [['/api/topics', 'get'], ['/{topic}', 'delete'], ['/api/tokens/{id}', 'delete']];
         foreach ([false, true] as $anon) {
             $doc = json_decode(dispatch_request('GET', '/agentntfy/openapi.json', [], ['anonymous' => $anon])['body'], true);
             foreach ($open as [$path, $method]) {
@@ -122,7 +131,8 @@ return [
     'publish operations document 429 with Retry-After' => function (): void {
         $doc = openapi_doc();
         assert_true(isset($doc['components']['responses']['RateLimited']['headers']['Retry-After']), 'Retry-After header');
-        foreach ([['/', 'post'], ['/{topic}', 'post'], ['/{topic}', 'put']] as [$path, $method]) {
+        foreach ([['/', 'post'], ['/{topic}', 'post'], ['/{topic}', 'put'], ['/{topic}/claim/{id}', 'post'],
+                  ['/{topic}/state', 'put'], ['/{topic}/presence', 'put'], ['/api/tokens', 'post']] as [$path, $method]) {
             assert_same('#/components/responses/RateLimited', $doc['paths'][$path][$method]['responses']['429']['$ref'] ?? null, strtoupper($method) . " $path 429");
         }
     },

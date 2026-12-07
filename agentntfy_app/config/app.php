@@ -28,6 +28,10 @@ return (static function (): array {
         'TOPIC_LIMIT_BURST'      => 5000, // per-topic ceiling shared by all clients (forged IPs can't dodge it)
         'TOPIC_LIMIT_REFILL_SECONDS' => 0.02, // 50 publishes/s per topic
         'MESSAGE_TTL'            => 0,    // seconds; 0 keeps messages until evicted by MAX_MESSAGES_PER_TOPIC
+        'PRESENCE_TTL'           => 300,  // seconds a presence heartbeat stays listed
+        'MAX_TOKENS'             => 1000, // topic tokens in storage/tokens.json
+        'TOKEN_ISSUE_BURST'      => 10,   // anonymous token claims per client IP...
+        'TOKEN_ISSUE_REFILL_SECONDS' => 360, // ...then one every 6 minutes (10/hour)
     ];
 
     foreach (array_keys($config) as $key) {
@@ -71,5 +75,9 @@ return (static function (): array {
         'TOPIC_LIMIT_BURST'      => max(1, (int) $config['TOPIC_LIMIT_BURST']),
         'TOPIC_LIMIT_REFILL_SECONDS' => max(0.001, (float) $config['TOPIC_LIMIT_REFILL_SECONDS']),
         'MESSAGE_TTL'            => max(0, (int) $config['MESSAGE_TTL']),
+        'PRESENCE_TTL'           => max(1, (int) $config['PRESENCE_TTL']),
+        'MAX_TOKENS'             => max(1, (int) $config['MAX_TOKENS']),
+        'TOKEN_ISSUE_BURST'      => max(1, (int) $config['TOKEN_ISSUE_BURST']),
+        'TOKEN_ISSUE_REFILL_SECONDS' => max(0.001, (float) $config['TOKEN_ISSUE_REFILL_SECONDS']),
     ];
 })();

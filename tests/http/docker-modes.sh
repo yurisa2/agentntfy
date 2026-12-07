@@ -3,7 +3,8 @@
 #   api-auth/topic-access: fail-closed 503, ALLOW_ANONYMOUS with and without a token
 #   http-routing: uncaught errors -> 500 {"error":"internal_error"} without paths
 #   messaging-api: /health 503 when storage is not writable
-#   abuse-limits: write limits, per-topic ceiling with forged client IPs
+#   abuse-limits: write limits, per-topic ceiling with forged client IPs, token issuance
+#   topic-access: self-issued topic tokens, claimed topics, revocation
 # Restores the default container on exit. Usage: tests/http/docker-modes.sh
 set -euo pipefail
 cd "$(dirname "$0")/../.."
@@ -52,6 +53,51 @@ req GET "/api/topics" "${AUTH[@]}"; expect_status 200 "admin lists topics"
 req DELETE "/$T" "${AUTH[@]}"; expect_status 200 "admin deletes the topic"
 req GET "/openapi.json"; expect_json '.paths["/{topic}"].post.security | index({}) != null' 'true' "served OpenAPI marks publish credentials optional"
 expect_json '.paths["/{topic}"].delete.security | index({}) == null' 'true' "served OpenAPI keeps delete admin-only"
+
+echo "-- self-issued topic tokens (ALLOW_ANONYMOUS=true, TOKEN_ISSUE_BURST=4, refill 600 s)"
+# A per-run client IP (via a trusted header) keeps earlier runs' issuance buckets out of the way.
+recreate API_TOKEN="$TOKEN" ALLOW_ANONYMOUS=true TOKEN_ISSUE_BURST=4 TOKEN_ISSUE_REFILL_SECONDS=600 \
+  TRUSTED_PROXIES=0.0.0.0/0 CLIENT_IP_HEADER=X-Client-IP
+IP=(-H "X-Client-IP: 10.$((RANDOM % 250)).$((RANDOM % 250)).$((RANDOM % 250))")
+TK="tok-$RUN_ID"; TK2="tok2-$RUN_ID"
+req POST "/api/tokens" "${IP[@]}" -d "{\"topic\":\"$TK\"}"; expect_status 201 "anonymous caller claims a new topic"
+OWN="$(printf '%s' "$BODY" | jq -r .token)"; OWN_ID="$(printf '%s' "$BODY" | jq -r .id)"
+expect_json '.topic' "\"$TK\"" "token names its topic"
+expect_header "Cache-Control: no-store, no-cache, must-revalidate, max-age=0, private" "token response is never cached"
+docker compose exec -T app sh -c "grep -c '$OWN' /var/www/agentntfy_app/storage/tokens.json" >/dev/null 2>&1 \
+  && die "plaintext token found in tokens.json" || pass "no plaintext token on disk"
+req POST "/$TK" -d "anon"; expect_status 401 "claimed topic refuses anonymous publish"
+req GET "/$TK/json?poll=1"; expect_status 401 "claimed topic refuses anonymous poll"
+req GET "/$TK/state"; expect_status 401 "claimed topic refuses anonymous state reads"
+req POST "/$TK" -H "Authorization: Bearer $OWN" -d "mine"; expect_status 200 "token publishes to its topic"
+req GET "/$TK/json?poll=1" -H "X-Api-Key: $OWN"; expect_status 200 "token polls its topic"; expect_json .message '"mine"' "token reads its message"
+req POST "/$T" -H "Authorization: Bearer $OWN" -d "x"; expect_status 403 "token refused on an open topic it does not own"
+req GET "/api/topics" -H "Authorization: Bearer $OWN"; expect_status 403 "token refused on admin routes"
+req POST "/api/tokens" "${IP[@]}" -d "{\"topic\":\"$TK\"}"; expect_status 409 "second anonymous claim refused"; expect_json .error '"topic_taken"' "topic_taken code"
+req POST "/api/tokens" "${IP[@]}" -H "Authorization: Bearer $OWN" -d "{\"topic\":\"$TK\"}"; expect_status 201 "token holder issues another token"
+SECOND_ID="$(printf '%s' "$BODY" | jq -r .id)"
+req POST "/api/tokens" "${IP[@]}" -d "{\"topic\":\"$TK2\"}"; expect_status 201 "fourth issue from this IP (burst 4, the 409 counted)"
+OTHER_ID="$(printf '%s' "$BODY" | jq -r .id)"
+req POST "/api/tokens" "${IP[@]}" -H "Authorization: Bearer $OWN" -d "{\"topic\":\"$TK\"}"; expect_status 429 "fifth issue is rate limited"
+expect_header "Retry-After: [0-9]+" "Retry-After on token 429"
+req GET "/openapi.json"; expect_json '.paths["/api/tokens"].post.security | index({}) != null' 'true' "served OpenAPI marks token issuance credentials optional"
+req DELETE "/api/tokens/$OTHER_ID" -H "Authorization: Bearer $OWN"; expect_status 403 "cannot revoke another topic's token"
+req DELETE "/api/tokens/$OWN_ID" -H "Authorization: Bearer $OWN"; expect_status 200 "token revokes itself"
+req POST "/$TK" -d "anon"; expect_status 401 "topic stays claimed while a token is left"
+req DELETE "/api/tokens/$SECOND_ID" "${AUTH[@]}"; expect_status 200 "admin revokes the last token"
+req POST "/$TK" -d "open again"; expect_status 200 "topic reopens after the last revoke"
+req DELETE "/api/tokens/$OTHER_ID" "${AUTH[@]}"; expect_status 200 "admin revokes any token"
+cleanup_topic "$TK"; cleanup_topic "$TK2"
+
+echo "-- topic tokens without ALLOW_ANONYMOUS"
+recreate API_TOKEN="$TOKEN" ALLOW_ANONYMOUS=false
+req POST "/api/tokens" -d "{\"topic\":\"$TK\"}"; expect_status 401 "anonymous issuance needs ALLOW_ANONYMOUS"
+req POST "/api/tokens" "${AUTH[@]}" -d "{\"topic\":\"$TK\"}"; expect_status 201 "admin issues a token on a private relay"
+PRIV="$(printf '%s' "$BODY" | jq -r .token)"; PRIV_ID="$(printf '%s' "$BODY" | jq -r .id)"
+req POST "/$TK" -H "Authorization: Bearer $PRIV" -d "private"; expect_status 200 "topic token works on a private relay"
+req POST "/$T" -H "Authorization: Bearer $PRIV" -d "x"; expect_status 403 "but only on its topic"
+req DELETE "/api/tokens/$PRIV_ID" "${AUTH[@]}"; expect_status 200 "cleanup revoke"
+cleanup_topic "$TK"
 
 echo "-- write rate limit (WRITE_LIMIT_BURST=3, refill 30 s, ALLOW_ANONYMOUS=true)"
 recreate API_TOKEN="$TOKEN" ALLOW_ANONYMOUS=true WRITE_LIMIT_BURST=3 WRITE_LIMIT_REFILL_SECONDS=30

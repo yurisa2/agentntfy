@@ -3,7 +3,7 @@
   "info": {
     "title": "AgentNtfy API",
     "version": "1.0.0",
-    "description": "Self-hosted, ntfy.sh-compatible message relay for AI coding agents. Publish with a plain-text body or JSON, poll as NDJSON or raw text.\n\nAccess: when the server runs with ALLOW_ANONYMOUS=true (open topics, like ntfy.sh), anyone may publish and poll any topic without credentials and the topic name is the secret: use long random names. The served copy of this document then marks publish and poll security as optional (`{}`). Otherwise every endpoint except /health and /openapi.json requires the token. The operator's admin token, sent as `Authorization: Bearer <token>` or `X-Api-Key: <token>` (never as a query parameter), is always required to list topics (GET /api/topics) and delete topics, and is never rate limited. A wrong token is always 401; it never falls back to anonymous access.\n\nRate limits (non-admin publishes only): a token bucket per client IP and topic, burst 1000 then 10/s by default, no daily cap, plus a per-topic ceiling shared by all clients (burst 5000 then 50/s by default) that forged client IPs cannot dodge. Every such publish response carries X-RateLimit-Limit/Remaining/Reset for whichever bucket has fewer writes left, so agents can pace themselves; an empty bucket returns 429 with Retry-After. Polls are never limited.\n\nNot implemented: streaming subscriptions (/sse, /ws, long-lived /json), attachments, actions, and the `auth` query parameter. HEAD is accepted on every GET route and mirrors its status and headers."
+    "description": "Self-hosted, ntfy.sh-compatible message relay for AI coding agents. Publish with a plain-text body or JSON, poll as NDJSON or raw text.\n\nAccess: when the server runs with ALLOW_ANONYMOUS=true (open topics, like ntfy.sh), anyone may publish and poll any topic without credentials and the topic name is the secret: use long random names. The served copy of this document then marks publish and poll security as optional (`{}`). Otherwise every endpoint except /health and /openapi.json requires the token. The operator's admin token, sent as `Authorization: Bearer <token>` or `X-Api-Key: <token>` (never as a query parameter), is always required to list topics (GET /api/topics) and delete topics, and is never rate limited. A wrong token is always 401; it never falls back to anonymous access.\n\nRate limits (non-admin publishes only): a token bucket per client IP and topic, burst 1000 then 10/s by default, no daily cap, plus a per-topic ceiling shared by all clients (burst 5000 then 50/s by default) that forged client IPs cannot dodge. Every such publish response carries X-RateLimit-Limit/Remaining/Reset for whichever bucket has fewer writes left, so agents can pace themselves; an empty bucket returns 429 with Retry-After. Polls are never limited.\n\nTopic tokens: `POST /api/tokens` claims a topic that does not exist yet and returns a bearer token once (only its SHA-256 hash is stored). A claimed topic is private to its tokens and the admin token; a topic token gets 403 on any other topic and on admin routes. The admin token can issue or revoke tokens for any topic.\n\nCoordination: idempotent publish (`X-Idempotency-Key`), in-place updates (`X-Sequence-ID`), sender/threading/structured data (`X-Sender`, `X-Reply-To`, `X-Data`), atomic task claims (`POST /{topic}/claim/{id}`), a versioned shared state with `If-Match` (`/{topic}/state`) and presence heartbeats (`/{topic}/presence`). Agent quick start: `GET /llms.txt`.\n\nNot implemented: streaming subscriptions (/sse, /ws, long-lived /json), attachments, actions, and the `auth` query parameter. HEAD is accepted on every GET route and mirrors its status and headers."
   },
   "servers": [
     {
@@ -35,6 +35,14 @@
     {
       "name": "meta",
       "description": "Health and this document."
+    },
+    {
+      "name": "coordination",
+      "description": "Task claims, shared state and presence."
+    },
+    {
+      "name": "tokens",
+      "description": "Self-issued topic tokens."
     }
   ],
   "paths": {
@@ -98,6 +106,9 @@
           },
           "507": {
             "$ref": "#/components/responses/TopicLimit"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
           }
         }
       }
@@ -216,6 +227,9 @@
           },
           "503": {
             "$ref": "#/components/responses/Misconfigured"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
           }
         },
         "security": [
@@ -277,6 +291,30 @@
           },
           {
             "$ref": "#/components/parameters/TagsQueryShort"
+          },
+          {
+            "$ref": "#/components/parameters/XSenderHeader"
+          },
+          {
+            "$ref": "#/components/parameters/SenderQuery"
+          },
+          {
+            "$ref": "#/components/parameters/XReplyToHeader"
+          },
+          {
+            "$ref": "#/components/parameters/ReplyToQuery"
+          },
+          {
+            "$ref": "#/components/parameters/XDataHeader"
+          },
+          {
+            "$ref": "#/components/parameters/XSequenceIdHeader"
+          },
+          {
+            "$ref": "#/components/parameters/SequenceIdQuery"
+          },
+          {
+            "$ref": "#/components/parameters/XIdempotencyKeyHeader"
           }
         ],
         "requestBody": {
@@ -306,6 +344,9 @@
           },
           "507": {
             "$ref": "#/components/responses/TopicLimit"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
           }
         }
       },
@@ -351,6 +392,30 @@
           },
           {
             "$ref": "#/components/parameters/TagsQueryShort"
+          },
+          {
+            "$ref": "#/components/parameters/XSenderHeader"
+          },
+          {
+            "$ref": "#/components/parameters/SenderQuery"
+          },
+          {
+            "$ref": "#/components/parameters/XReplyToHeader"
+          },
+          {
+            "$ref": "#/components/parameters/ReplyToQuery"
+          },
+          {
+            "$ref": "#/components/parameters/XDataHeader"
+          },
+          {
+            "$ref": "#/components/parameters/XSequenceIdHeader"
+          },
+          {
+            "$ref": "#/components/parameters/SequenceIdQuery"
+          },
+          {
+            "$ref": "#/components/parameters/XIdempotencyKeyHeader"
           }
         ],
         "requestBody": {
@@ -380,6 +445,9 @@
           },
           "507": {
             "$ref": "#/components/responses/TopicLimit"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
           }
         }
       },
@@ -422,6 +490,9 @@
           },
           "503": {
             "$ref": "#/components/responses/Misconfigured"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
           }
         },
         "security": [
@@ -437,7 +508,7 @@
     "/{topic}/json": {
       "parameters": [
         {
-          "$ref": "#/components/parameters/Topic"
+          "$ref": "#/components/parameters/TopicList"
         }
       ],
       "get": {
@@ -471,6 +542,15 @@
           },
           {
             "$ref": "#/components/parameters/TitleFilterShort"
+          },
+          {
+            "$ref": "#/components/parameters/SenderFilter"
+          },
+          {
+            "$ref": "#/components/parameters/ReplyToFilter"
+          },
+          {
+            "$ref": "#/components/parameters/Limit"
           }
         ],
         "responses": {
@@ -490,7 +570,7 @@
             }
           },
           "400": {
-            "$ref": "#/components/responses/InvalidTopic"
+            "$ref": "#/components/responses/PollBadRequest"
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -500,6 +580,9 @@
           },
           "503": {
             "$ref": "#/components/responses/Misconfigured"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
           }
         }
       }
@@ -507,7 +590,7 @@
     "/{topic}/raw": {
       "parameters": [
         {
-          "$ref": "#/components/parameters/Topic"
+          "$ref": "#/components/parameters/TopicList"
         }
       ],
       "get": {
@@ -541,6 +624,15 @@
           },
           {
             "$ref": "#/components/parameters/TitleFilterShort"
+          },
+          {
+            "$ref": "#/components/parameters/SenderFilter"
+          },
+          {
+            "$ref": "#/components/parameters/ReplyToFilter"
+          },
+          {
+            "$ref": "#/components/parameters/Limit"
           }
         ],
         "responses": {
@@ -561,7 +653,7 @@
             }
           },
           "400": {
-            "$ref": "#/components/responses/InvalidTopic"
+            "$ref": "#/components/responses/PollBadRequest"
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -571,6 +663,672 @@
           },
           "503": {
             "$ref": "#/components/responses/Misconfigured"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      }
+    },
+    "/{topic}/claim/{id}": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/Topic"
+        },
+        {
+          "$ref": "#/components/parameters/MessageId"
+        }
+      ],
+      "post": {
+        "tags": [
+          "coordination"
+        ],
+        "operationId": "claimMessage",
+        "summary": "Claim a message as a task (exactly one agent wins)",
+        "description": "Under the topic lock: succeeds when the message is unclaimed, its claim expired, or the same agent renews it. Otherwise 409 with the current holder. Rate limited like publishes.",
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "apiKeyAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ClaimRequest"
+              },
+              "example": {
+                "agent": "builder",
+                "ttl": 300
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The claimed message.",
+            "headers": {
+              "Cache-Control": {
+                "$ref": "#/components/headers/NoStore"
+              },
+              "X-RateLimit-Limit": {
+                "$ref": "#/components/headers/RateLimitLimit"
+              },
+              "X-RateLimit-Remaining": {
+                "$ref": "#/components/headers/RateLimitRemaining"
+              },
+              "X-RateLimit-Reset": {
+                "$ref": "#/components/headers/RateLimitReset"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Message"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/InvalidParameter"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "$ref": "#/components/responses/Misconfigured"
+          },
+          "404": {
+            "description": "`topic_not_found` or `message_not_found`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "topic_not_found": {
+                    "value": {
+                      "error": "topic_not_found"
+                    }
+                  },
+                  "message_not_found": {
+                    "value": {
+                      "error": "message_not_found"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`already_claimed`: another agent holds an active claim.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClaimConflict"
+                },
+                "example": {
+                  "error": "already_claimed",
+                  "claimed_by": "tester",
+                  "claim_expires_at": 1796606694
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          }
+        }
+      }
+    },
+    "/{topic}/state": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/Topic"
+        }
+      ],
+      "get": {
+        "tags": [
+          "coordination"
+        ],
+        "operationId": "getState",
+        "summary": "Read the shared topic state",
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "apiKeyAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Current state (version 0 and {} when never set).",
+            "headers": {
+              "Cache-Control": {
+                "$ref": "#/components/headers/NoStore"
+              },
+              "ETag": {
+                "description": "`\"<version>\"`",
+                "schema": {
+                  "type": "string",
+                  "example": "\"4\""
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/State"
+                },
+                "example": {
+                  "topic": "plan",
+                  "version": 3,
+                  "updated_at": 1796606394,
+                  "state": {
+                    "step": 3
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/InvalidTopic"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "$ref": "#/components/responses/Misconfigured"
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "coordination"
+        ],
+        "operationId": "putState",
+        "summary": "Replace the shared topic state",
+        "description": "Body: a JSON object of at most 16384 bytes. Increments the version and creates the topic if needed. Rate limited like publishes.",
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "apiKeyAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IfMatch"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": true
+              },
+              "example": {
+                "step": 4
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The new state.",
+            "headers": {
+              "Cache-Control": {
+                "$ref": "#/components/headers/NoStore"
+              },
+              "ETag": {
+                "description": "`\"<version>\"`",
+                "schema": {
+                  "type": "string",
+                  "example": "\"4\""
+                }
+              },
+              "X-RateLimit-Limit": {
+                "$ref": "#/components/headers/RateLimitLimit"
+              },
+              "X-RateLimit-Remaining": {
+                "$ref": "#/components/headers/RateLimitRemaining"
+              },
+              "X-RateLimit-Reset": {
+                "$ref": "#/components/headers/RateLimitReset"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/State"
+                },
+                "example": {
+                  "topic": "plan",
+                  "version": 4,
+                  "updated_at": 1796606400,
+                  "state": {
+                    "step": 4
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/InvalidParameter"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "$ref": "#/components/responses/Misconfigured"
+          },
+          "412": {
+            "description": "`version_mismatch`: If-Match differs from the current version (sent in ETag).",
+            "headers": {
+              "ETag": {
+                "description": "`\"<version>\"`",
+                "schema": {
+                  "type": "string",
+                  "example": "\"4\""
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "error": "version_mismatch"
+                }
+              }
+            }
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "507": {
+            "$ref": "#/components/responses/TopicLimit"
+          }
+        }
+      }
+    },
+    "/{topic}/presence": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/Topic"
+        }
+      ],
+      "get": {
+        "tags": [
+          "coordination"
+        ],
+        "operationId": "getPresence",
+        "summary": "Agents seen within PRESENCE_TTL (default 300 s)",
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "apiKeyAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Active agents.",
+            "headers": {
+              "Cache-Control": {
+                "$ref": "#/components/headers/NoStore"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Presence"
+                },
+                "example": {
+                  "topic": "team",
+                  "agents": {
+                    "builder": {
+                      "status": "working",
+                      "task": "PR 42",
+                      "last_seen": 1796606394
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/InvalidTopic"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "$ref": "#/components/responses/Misconfigured"
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "coordination"
+        ],
+        "operationId": "putPresence",
+        "summary": "Send a presence heartbeat",
+        "description": "At most 50 active agents per topic. Rate limited like publishes.",
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "apiKeyAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PresenceRequest"
+              },
+              "example": {
+                "agent": "builder",
+                "status": "working",
+                "task": "PR 42"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Active agents after this heartbeat.",
+            "headers": {
+              "Cache-Control": {
+                "$ref": "#/components/headers/NoStore"
+              },
+              "X-RateLimit-Limit": {
+                "$ref": "#/components/headers/RateLimitLimit"
+              },
+              "X-RateLimit-Remaining": {
+                "$ref": "#/components/headers/RateLimitRemaining"
+              },
+              "X-RateLimit-Reset": {
+                "$ref": "#/components/headers/RateLimitReset"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Presence"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/InvalidParameter"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "$ref": "#/components/responses/Misconfigured"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "507": {
+            "description": "`presence_limit_reached` or `topic_limit_reached`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "presence_limit_reached": {
+                    "value": {
+                      "error": "presence_limit_reached"
+                    }
+                  },
+                  "topic_limit_reached": {
+                    "value": {
+                      "error": "topic_limit_reached"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/tokens": {
+      "post": {
+        "tags": [
+          "tokens"
+        ],
+        "operationId": "issueToken",
+        "summary": "Claim a topic and get a token for it",
+        "description": "Anonymous (needs ALLOW_ANONYMOUS): only for a topic that does not exist and has no token; rate limited per client IP (TOKEN_ISSUE_BURST, default 10, then one per 6 minutes; refused attempts count). A topic token: more tokens for its own topic, from the same per-IP allowance. Admin token: any topic. The plaintext token is returned only here.",
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "apiKeyAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TokenRequest"
+              },
+              "example": {
+                "topic": "team-k7qp2x"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Token issued.",
+            "headers": {
+              "Cache-Control": {
+                "$ref": "#/components/headers/NoStore"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IssuedToken"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/InvalidTopic"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "$ref": "#/components/responses/Misconfigured"
+          },
+          "409": {
+            "description": "`topic_taken`: the topic exists or is already claimed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "error": "topic_taken"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "507": {
+            "description": "`token_limit_reached` (MAX_TOKENS).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "error": "token_limit_reached"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/tokens/{id}": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/TokenId"
+        }
+      ],
+      "delete": {
+        "tags": [
+          "tokens"
+        ],
+        "operationId": "revokeToken",
+        "summary": "Revoke a topic token",
+        "description": "Admin token: any token. A topic token: tokens of its own topic. When the last token of a topic is revoked the topic is open again.",
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "apiKeyAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Revoked.",
+            "headers": {
+              "Cache-Control": {
+                "$ref": "#/components/headers/NoStore"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Revoked"
+                },
+                "example": {
+                  "revoked": "tok_yRG4VtDiFTAK"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "$ref": "#/components/responses/Misconfigured"
+          },
+          "404": {
+            "description": "`token_not_found`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "error": "token_not_found"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/llms.txt": {
+      "get": {
+        "tags": [
+          "meta"
+        ],
+        "operationId": "llmsTxt",
+        "summary": "Agent quick-start guide (plain text, no token)",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Short guide with curl examples for this server URL.",
+            "headers": {
+              "Cache-Control": {
+                "$ref": "#/components/headers/NoStore"
+              }
+            },
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
           }
         }
       }
@@ -581,13 +1339,13 @@
       "bearerAuth": {
         "type": "http",
         "scheme": "bearer",
-        "description": "Shared API token: `Authorization: Bearer <token>`."
+        "description": "Admin token (API_TOKEN) or a topic token from POST /api/tokens: `Authorization: Bearer <token>`."
       },
       "apiKeyAuth": {
         "type": "apiKey",
         "in": "header",
         "name": "X-Api-Key",
-        "description": "Same shared token in the X-Api-Key header."
+        "description": "The same token in the X-Api-Key header."
       }
     },
     "headers": {
@@ -625,7 +1383,7 @@
         "name": "topic",
         "in": "path",
         "required": true,
-        "description": "Topic name, 1-64 of `a-z 0-9 _ -`, lowercased. Reserved: api, assets, health, index.php, favicon.ico, robots.txt.",
+        "description": "Topic name, 1-64 of `a-z 0-9 _ -`, lowercased. Reserved: api, assets, health, index.php, favicon.ico, robots.txt, llms.txt.",
         "schema": {
           "type": "string",
           "pattern": "^[A-Za-z0-9_-]{1,64}$"
@@ -743,7 +1501,7 @@
       "Since": {
         "name": "since",
         "in": "query",
-        "description": "`all` (default), `latest` (newest only), a message id (messages after it; an evicted id returns everything retained), or a Unix timestamp of 1-11 digits (messages at or after it).",
+        "description": "`all` (default), `latest` (newest only), a message id (messages after it; an evicted id returns everything retained), a Unix timestamp of 1-11 digits (messages at or after it), or a duration `30s`, `10m`, `2h`, `1d` (messages from that long ago; a retained id with the same text wins).",
         "schema": {
           "type": "string",
           "default": "all",
@@ -798,6 +1556,147 @@
         "schema": {
           "type": "string"
         }
+      },
+      "TopicList": {
+        "name": "topic",
+        "in": "path",
+        "required": true,
+        "description": "One topic, or up to 10 comma-separated topics merged by time; same-second messages keep each topic's publish order, then the listed topic order (access is checked for every topic). The list is one URL path segment: Apache refuses one longer than 255 bytes with its own 403, so 10 names of up to 24 characters fit.",
+        "schema": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{1,64}(,[A-Za-z0-9_-]{1,64}){0,9}$",
+          "maxLength": 255
+        },
+        "example": "ci-status,deploys"
+      },
+      "Limit": {
+        "name": "limit",
+        "in": "query",
+        "description": "Return only the last N matching messages (applied after since and filters). 1..MAX_MESSAGES_PER_TOPIC (default 500); other values are 400 invalid_parameter.",
+        "schema": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 500
+        }
+      },
+      "SenderFilter": {
+        "name": "sender",
+        "in": "query",
+        "description": "Only messages with this exact sender.",
+        "schema": {
+          "type": "string",
+          "maxLength": 64
+        }
+      },
+      "ReplyToFilter": {
+        "name": "reply_to",
+        "in": "query",
+        "description": "Only messages replying to this message id.",
+        "schema": {
+          "type": "string",
+          "pattern": "^[0-9A-Za-z]{1,64}$"
+        }
+      },
+      "XSenderHeader": {
+        "name": "X-Sender",
+        "in": "header",
+        "description": "Sender name, 1-64 characters, no control characters.",
+        "schema": {
+          "type": "string",
+          "maxLength": 64
+        }
+      },
+      "SenderQuery": {
+        "name": "sender",
+        "in": "query",
+        "description": "Same as X-Sender.",
+        "schema": {
+          "type": "string",
+          "maxLength": 64
+        }
+      },
+      "XReplyToHeader": {
+        "name": "X-Reply-To",
+        "in": "header",
+        "description": "Id of the message this one replies to.",
+        "schema": {
+          "type": "string",
+          "pattern": "^[0-9A-Za-z]{1,64}$"
+        }
+      },
+      "ReplyToQuery": {
+        "name": "reply_to",
+        "in": "query",
+        "description": "Same as X-Reply-To.",
+        "schema": {
+          "type": "string",
+          "pattern": "^[0-9A-Za-z]{1,64}$"
+        }
+      },
+      "XDataHeader": {
+        "name": "X-Data",
+        "in": "header",
+        "description": "Structured data: a JSON object, at most 8192 bytes.",
+        "schema": {
+          "type": "string"
+        },
+        "example": "{\"pr\":42}"
+      },
+      "XSequenceIdHeader": {
+        "name": "X-Sequence-ID",
+        "in": "header",
+        "description": "Update the retained message with this sequence id in place (same id, moved to the end) instead of appending.",
+        "schema": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{1,64}$"
+        }
+      },
+      "SequenceIdQuery": {
+        "name": "sequence_id",
+        "in": "query",
+        "description": "Same as X-Sequence-ID.",
+        "schema": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{1,64}$"
+        }
+      },
+      "XIdempotencyKeyHeader": {
+        "name": "X-Idempotency-Key",
+        "in": "header",
+        "description": "If a retained message already has this key, it is returned (200) and nothing is stored.",
+        "schema": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_.:-]{1,64}$"
+        }
+      },
+      "MessageId": {
+        "name": "id",
+        "in": "path",
+        "required": true,
+        "description": "Message id.",
+        "schema": {
+          "type": "string",
+          "pattern": "^[0-9A-Za-z]{1,64}$"
+        }
+      },
+      "TokenId": {
+        "name": "id",
+        "in": "path",
+        "required": true,
+        "description": "Token id from POST /api/tokens.",
+        "schema": {
+          "type": "string",
+          "pattern": "^tok_[0-9A-Za-z]{1,64}$"
+        }
+      },
+      "IfMatch": {
+        "name": "If-Match",
+        "in": "header",
+        "description": "Expected state version (`\"3\"`, `3`, `W/\"3\"` or `*`). A different current version gives 412 version_mismatch.",
+        "schema": {
+          "type": "string"
+        },
+        "example": "\"3\""
       }
     },
     "requestBodies": {
@@ -817,7 +1716,7 @@
     },
     "responses": {
       "Published": {
-        "description": "The stored message.",
+        "description": "The stored message (or, for a repeated X-Idempotency-Key, the earlier one; for a known X-Sequence-ID, the updated one).",
         "headers": {
           "Cache-Control": {
             "$ref": "#/components/headers/NoStore"
@@ -841,7 +1740,7 @@
         }
       },
       "BadRequestPublish": {
-        "description": "`empty_message`, `invalid_priority` or `invalid_topic`.",
+        "description": "`empty_message`, `invalid_priority` or `invalid_topic`, or `invalid_parameter` (bad X-Sender, X-Reply-To, X-Data, X-Sequence-ID or X-Idempotency-Key).",
         "content": {
           "application/json": {
             "schema": {
@@ -862,13 +1761,18 @@
                 "value": {
                   "error": "invalid_topic"
                 }
+              },
+              "invalid_parameter": {
+                "value": {
+                  "error": "invalid_parameter"
+                }
               }
             }
           }
         }
       },
       "BadRequestJson": {
-        "description": "`invalid_request` (malformed JSON, missing or non-string topic/message, empty message), `invalid_topic` or `invalid_priority`.",
+        "description": "`invalid_request` (malformed JSON, missing or non-string topic/message, empty message), `invalid_topic` or `invalid_priority`, or `invalid_parameter` (bad sender, reply_to, data, sequence_id or idempotency_key).",
         "content": {
           "application/json": {
             "schema": {
@@ -888,6 +1792,11 @@
               "invalid_priority": {
                 "value": {
                   "error": "invalid_priority"
+                }
+              },
+              "invalid_parameter": {
+                "value": {
+                  "error": "invalid_parameter"
                 }
               }
             }
@@ -1023,6 +1932,68 @@
             }
           }
         }
+      },
+      "Forbidden": {
+        "description": "`forbidden`: a topic token used outside its topic or on an admin route.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            },
+            "example": {
+              "error": "forbidden"
+            }
+          }
+        }
+      },
+      "InvalidParameter": {
+        "description": "`invalid_parameter` or `invalid_topic`.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            },
+            "examples": {
+              "invalid_parameter": {
+                "value": {
+                  "error": "invalid_parameter"
+                }
+              },
+              "invalid_topic": {
+                "value": {
+                  "error": "invalid_topic"
+                }
+              }
+            }
+          }
+        }
+      },
+      "PollBadRequest": {
+        "description": "`invalid_topic`, `too_many_topics` (more than 10) or `invalid_parameter` (bad limit).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            },
+            "examples": {
+              "invalid_topic": {
+                "value": {
+                  "error": "invalid_topic"
+                }
+              },
+              "too_many_topics": {
+                "value": {
+                  "error": "too_many_topics"
+                }
+              },
+              "invalid_parameter": {
+                "value": {
+                  "error": "invalid_parameter"
+                }
+              }
+            }
+          }
+        }
       }
     },
     "schemas": {
@@ -1077,6 +2048,35 @@
               "type": "string"
             },
             "description": "Omitted when empty."
+          },
+          "sender": {
+            "type": "string",
+            "description": "Omitted when absent."
+          },
+          "reply_to": {
+            "type": "string",
+            "description": "Id of the message this replies to. Omitted when absent."
+          },
+          "sequence_id": {
+            "type": "string",
+            "description": "Omitted when absent."
+          },
+          "idempotency_key": {
+            "type": "string",
+            "description": "Omitted when absent."
+          },
+          "data": {
+            "type": "object",
+            "additionalProperties": true,
+            "description": "Structured data. Omitted when absent."
+          },
+          "claimed_by": {
+            "type": "string",
+            "description": "Agent holding the claim (it may have expired; compare claim_expires_at with now)."
+          },
+          "claim_expires_at": {
+            "type": "integer",
+            "description": "Unix time the claim ends."
           }
         }
       },
@@ -1124,6 +2124,27 @@
               }
             ],
             "description": "Array or comma-separated string."
+          },
+          "sender": {
+            "type": "string",
+            "maxLength": 64
+          },
+          "reply_to": {
+            "type": "string",
+            "pattern": "^[0-9A-Za-z]{1,64}$"
+          },
+          "sequence_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,64}$"
+          },
+          "idempotency_key": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_.:-]{1,64}$"
+          },
+          "data": {
+            "type": "object",
+            "additionalProperties": true,
+            "description": "At most 8192 bytes."
           }
         }
       },
@@ -1193,20 +2214,209 @@
           "error": {
             "type": "string",
             "enum": [
+              "already_claimed",
               "empty_message",
+              "forbidden",
+              "internal_error",
+              "invalid_parameter",
               "invalid_priority",
               "invalid_request",
               "invalid_topic",
-              "unauthorized",
-              "not_found",
-              "topic_not_found",
+              "message_not_found",
               "method_not_allowed",
+              "not_found",
               "payload_too_large",
-              "server_misconfigured",
+              "presence_limit_reached",
               "rate_limited",
+              "server_misconfigured",
+              "token_limit_reached",
+              "token_not_found",
+              "too_many_topics",
               "topic_limit_reached",
-              "internal_error"
+              "topic_not_found",
+              "topic_taken",
+              "unauthorized",
+              "version_mismatch"
             ]
+          }
+        }
+      },
+      "ClaimRequest": {
+        "type": "object",
+        "required": [
+          "agent"
+        ],
+        "properties": {
+          "agent": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "ttl": {
+            "type": "integer",
+            "default": 300,
+            "description": "Seconds, clamped to 1..3600."
+          }
+        }
+      },
+      "ClaimConflict": {
+        "type": "object",
+        "required": [
+          "error",
+          "claimed_by",
+          "claim_expires_at"
+        ],
+        "properties": {
+          "error": {
+            "type": "string",
+            "enum": [
+              "already_claimed"
+            ]
+          },
+          "claimed_by": {
+            "type": "string"
+          },
+          "claim_expires_at": {
+            "type": "integer"
+          }
+        }
+      },
+      "State": {
+        "type": "object",
+        "required": [
+          "topic",
+          "version",
+          "updated_at",
+          "state"
+        ],
+        "properties": {
+          "topic": {
+            "type": "string"
+          },
+          "version": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "updated_at": {
+            "type": "integer",
+            "nullable": true
+          },
+          "state": {
+            "type": "object",
+            "additionalProperties": true
+          }
+        }
+      },
+      "PresenceRequest": {
+        "type": "object",
+        "required": [
+          "agent",
+          "status"
+        ],
+        "properties": {
+          "agent": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "working",
+              "idle",
+              "blocked"
+            ]
+          },
+          "task": {
+            "type": "string",
+            "maxLength": 256
+          }
+        }
+      },
+      "Presence": {
+        "type": "object",
+        "required": [
+          "topic",
+          "agents"
+        ],
+        "properties": {
+          "topic": {
+            "type": "string"
+          },
+          "agents": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "object",
+              "required": [
+                "status",
+                "last_seen"
+              ],
+              "properties": {
+                "status": {
+                  "type": "string",
+                  "enum": [
+                    "working",
+                    "idle",
+                    "blocked"
+                  ]
+                },
+                "task": {
+                  "type": "string"
+                },
+                "last_seen": {
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        }
+      },
+      "TokenRequest": {
+        "type": "object",
+        "required": [
+          "topic"
+        ],
+        "properties": {
+          "topic": {
+            "type": "string",
+            "example": "team-k7qp2x"
+          }
+        }
+      },
+      "IssuedToken": {
+        "type": "object",
+        "required": [
+          "id",
+          "token",
+          "topic",
+          "created_at"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "example": "tok_yRG4VtDiFTAK"
+          },
+          "token": {
+            "type": "string",
+            "description": "Shown only once; only its SHA-256 hash is stored.",
+            "example": "tk_3f9c..."
+          },
+          "topic": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "integer"
+          }
+        }
+      },
+      "Revoked": {
+        "type": "object",
+        "required": [
+          "revoked"
+        ],
+        "properties": {
+          "revoked": {
+            "type": "string"
           }
         }
       }

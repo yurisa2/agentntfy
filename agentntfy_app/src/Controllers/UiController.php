@@ -38,6 +38,16 @@ class UiController
         ]));
     }
 
+    /** GET /llms.txt: plain-text agent guide with examples for this server's URL. */
+    public function llms(Request $request): void
+    {
+        $base = $request->schemeAndHost() . $this->basePath;
+        $text = (static function (string $file, string $base): string {
+            return (string) require $file;
+        })($this->viewsDir . '/llms.txt.php', $base);
+        Response::text($text);
+    }
+
     private function render(string $view, array $vars): string
     {
         $e = static function (?string $val): string {

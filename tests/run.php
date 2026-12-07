@@ -99,11 +99,16 @@ function dispatch_request(string $method, string $uri, array $headers = [], arra
     }
     parse_str((string) parse_url($uri, PHP_URL_QUERY), $_GET);
 
-    $repo = new \AgentNtfy\Repositories\JsonTopicRepository($storage, 100, 500);
+    $anonymous = (bool) ($opts['anonymous'] ?? false);
+    $clientIp = (string) ($opts['client_ip'] ?? '127.0.0.1');
+    $repo = $opts['repo'] ?? new \AgentNtfy\Repositories\JsonTopicRepository($storage, 100, $opts['max_messages'] ?? 500);
+    $tokens = new \AgentNtfy\Repositories\JsonTokenRepository($storage, $opts['max_tokens'] ?? 1000);
+    $writeLimits = new \AgentNtfy\Core\WriteLimits($opts['limiter'] ?? null, $opts['topic_limiter'] ?? null, $clientIp);
     $router = new \AgentNtfy\Core\Router(
-        new \AgentNtfy\Core\Auth($token, (bool) ($opts['anonymous'] ?? false)),
-        new \AgentNtfy\Controllers\MessageController($repo, $basePath, APP_ROOT . '/openapi/openapi.json', $opts['limiter'] ?? null, (string) ($opts['client_ip'] ?? '127.0.0.1'), (bool) ($opts['anonymous'] ?? false), $opts['topic_limiter'] ?? null),
-        new \AgentNtfy\Controllers\UiController($basePath, APP_ROOT . '/src/Views')
+        new \AgentNtfy\Core\Auth($token, $anonymous, $tokens),
+        new \AgentNtfy\Controllers\MessageController($repo, $basePath, APP_ROOT . '/openapi/openapi.json', $writeLimits, $anonymous, $opts['max_messages'] ?? 500),
+        new \AgentNtfy\Controllers\UiController($basePath, APP_ROOT . '/src/Views'),
+        new \AgentNtfy\Controllers\CoordinationController($repo, $tokens, $writeLimits, $opts['token_limiter'] ?? null, $clientIp, $anonymous, $opts['presence_ttl'] ?? 300)
     );
 
     $bodyFile = null;
