@@ -16,6 +16,8 @@ expect_json '.servers' "[{\"url\":\"$EXPECTED_SERVER\"}]" "servers[0].url is the
 expect_json '.paths | keys' '["/","/api/topics","/health","/openapi.json","/{topic}","/{topic}/json","/{topic}/raw"]' "documents exactly the implemented paths"
 expect_json '[.paths["/{topic}"].post.security // .security | .[] | keys[]] | sort' '["apiKeyAuth","bearerAuth"]' "publish requires a token"
 expect_json '.paths["/health"].get.security' '[]' "health is public"
+expect_json '[.paths["/{topic}"].delete.security[] | keys[]] | sort' '["apiKeyAuth","bearerAuth"]' "delete is admin-only"
+expect_json '.paths["/{topic}"].post.responses["429"]["$ref"]' '"#/components/responses/RateLimited"' "publish documents 429"
 expect_body_lacks '"/{topic}/sse"' "no streaming endpoints described"
 
 req GET "/openapi.json" -H "Host: evil.example.com"

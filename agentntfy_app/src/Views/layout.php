@@ -10,7 +10,7 @@
   <header class="topbar">
     <a class="brand" href="<?= $e($basePath) ?>/">AgentNtfy</a>
     <div class="token-bar">
-      <input type="password" id="api-token-input" placeholder="API Token (sessionStorage)" autocomplete="off">
+      <input type="password" id="api-token-input" placeholder="Admin token (optional)" autocomplete="off">
       <button type="button" id="save-token-btn">Set Token</button>
     </div>
   </header>

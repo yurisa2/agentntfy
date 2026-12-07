@@ -8,4 +8,14 @@ return [
     // 'MAX_MESSAGES_PER_TOPIC' => 500,
     // 'MAX_BODY_BYTES'         => 65536,
     // 'BASE_PATH'              => '/agentntfy', // auto-detected when omitted
+    // Open, ntfy-style topics: anyone with the topic name can publish and poll;
+    // API_TOKEN stays the admin token (list/delete topics, never rate limited).
+    // 'ALLOW_ANONYMOUS'        => true,
+    // 'MESSAGE_TTL'            => 86400, // drop messages older than a day (0 = off)
+    // 'WRITE_LIMIT_BURST'      => 1000,  // per client IP + topic burst...
+    // 'WRITE_LIMIT_REFILL_SECONDS' => 0.1, // ...then 10 publishes/s (no daily cap)
+    // Behind Cloudflare: trust its edges for the real visitor IP.
+    // Refresh from https://www.cloudflare.com/ips-v4 and /ips-v6.
+    // 'TRUSTED_PROXIES'        => '173.245.48.0/20,103.21.244.0/22,...,2400:cb00::/32,...',
+    // 'CLIENT_IP_HEADER'       => 'CF-Connecting-IP',
 ];

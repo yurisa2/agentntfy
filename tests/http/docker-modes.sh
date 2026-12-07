@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Docker-only checks that need the app container restarted with other settings:
-#   api-auth: fail-closed 503 and ALLOW_ANONYMOUS mode
+#   api-auth/topic-access: fail-closed 503, ALLOW_ANONYMOUS with and without a token
 #   http-routing: uncaught errors -> 500 {"error":"internal_error"} without paths
 #   messaging-api: /health 503 when storage is not writable
 # Restores the default container on exit. Usage: tests/http/docker-modes.sh
@@ -37,7 +37,47 @@ echo "-- API_TOKEN empty, ALLOW_ANONYMOUS=true"
 recreate API_TOKEN= ALLOW_ANONYMOUS=true
 req POST "/$T" -d hi; expect_status 200 "anonymous publish allowed"
 req GET "/$T/json?poll=1"; expect_status 200 "anonymous poll allowed"; expect_json .message '"hi"' "message readable"
-req DELETE "/$T"; expect_status 200 "anonymous delete allowed"
+req DELETE "/$T"; expect_status 503 "delete needs an admin token; none configured"
+req GET "/api/topics"; expect_status 503 "listing needs an admin token; none configured"
+
+echo "-- API_TOKEN set, ALLOW_ANONYMOUS=true (open topics, ntfy-style)"
+recreate API_TOKEN="$TOKEN" ALLOW_ANONYMOUS=true
+req POST "/$T" -d "open"; expect_status 200 "anonymous publish with a token configured"
+req GET "/$T/json?poll=1&since=latest"; expect_status 200 "anonymous poll with a token configured"; expect_json .message '"open"' "anonymous sees the message"
+req GET "/api/topics"; expect_status 401 "anonymous listing refused"; expect_body_lacks "$T" "listing leaks no topic name"
+req DELETE "/$T"; expect_status 401 "anonymous delete refused"
+req POST "/$T" -H "Authorization: Bearer ${TOKEN}x" -d nope; expect_status 401 "wrong token never falls back to anonymous"
+req GET "/api/topics" "${AUTH[@]}"; expect_status 200 "admin lists topics"
+req DELETE "/$T" "${AUTH[@]}"; expect_status 200 "admin deletes the topic"
+req GET "/openapi.json"; expect_json '.paths["/{topic}"].post.security | index({}) != null' 'true' "served OpenAPI marks publish credentials optional"
+expect_json '.paths["/{topic}"].delete.security | index({}) == null' 'true' "served OpenAPI keeps delete admin-only"
+
+echo "-- write rate limit (WRITE_LIMIT_BURST=3, refill 30 s, ALLOW_ANONYMOUS=true)"
+recreate API_TOKEN="$TOKEN" ALLOW_ANONYMOUS=true WRITE_LIMIT_BURST=3 WRITE_LIMIT_REFILL_SECONDS=30
+RL="ratelimit-$RUN_ID"; RL2="ratelimit2-$RUN_ID"
+req POST "/$RL" -d "ok1"; expect_status 200 "anonymous publish 1"
+expect_header "X-RateLimit-Limit: 3" "limit header"; expect_header "X-RateLimit-Remaining: 2" "remaining 2 after first"
+req POST "/$RL" -d "ok2"; expect_header "X-RateLimit-Remaining: 1" "remaining counts down"
+req POST "/$RL" -d "ok3"; expect_status 200 "anonymous publish 3"; expect_header "X-RateLimit-Remaining: 0" "remaining 0"
+expect_header "X-RateLimit-Reset: [0-9]+" "reset header"
+req POST "/$RL" -d "over"; expect_status 429 "4th anonymous publish to the same topic rate limited"
+expect_json . '{"error":"rate_limited"}' "429 body"; expect_header "Retry-After: [0-9]+" "Retry-After header"
+req GET "/$RL/raw?poll=1"; expect_body_lacks "over" "rate-limited message not stored"
+req POST "/$RL2" -d "other topic"; expect_status 200 "another topic has its own bucket"
+req GET "/$RL/json?poll=1"; expect_status 200 "polls are not rate limited"; expect_no_header "X-RateLimit-Limit" "polls carry no limit headers"
+for i in 1 2 3 4 5; do req POST "/$RL" "${AUTH[@]}" -d "admin$i"; [ "$STATUS" = "200" ] || die "admin publish $i limited ($STATUS)"; done; pass "admin token never rate limited"
+expect_no_header "X-RateLimit-Limit" "admin responses carry no limit headers"
+req POST "/" -H 'Content-Type: application/json' -d "{\"topic\":\"$RL\",\"message\":\"json-over\"}"; expect_status 429 "JSON root publish shares the topic bucket"
+req DELETE "/$RL" "${AUTH[@]}"; req DELETE "/$RL2" "${AUTH[@]}"
+
+echo "-- default limits are generous (burst 1000, 10/s, no daily cap)"
+recreate API_TOKEN="$TOKEN" ALLOW_ANONYMOUS=true
+BIG="burst-$RUN_ID"; LIMITED=0
+for i in $(seq 1 500); do
+  code=$(curl -s -o /dev/null -w '%{http_code}' --data-binary "m$i" "$BASE_URL/$BIG"); [ "$code" = "200" ] || LIMITED=$((LIMITED + 1))
+done
+[ "$LIMITED" = "0" ] && pass "500 rapid anonymous publishes to one topic all accepted" || die "500 rapid publishes" "$LIMITED were refused"
+req DELETE "/$BIG" "${AUTH[@]}"
 
 echo "-- storage path missing"
 recreate API_TOKEN="$TOKEN" STORAGE_PATH=/nonexistent/storage
@@ -57,6 +97,18 @@ req POST "/topic-1" "${AUTH[@]}" -d again; expect_status 200 "existing topic sti
 for m in m2 m3 m4; do publish topic-1 "$m" >/dev/null; done
 req GET "/topic-1/json?poll=1" "${AUTH[@]}"; expect_json -s '[.[].message]' '["m2","m3","m4"]' "oldest messages evicted first"
 docker compose exec -T app sh -c 'test ! -e /tmp/agentntfy-limits/locks/topic-3.lock' && pass "rejected topic left no lock file" || die "lock file for rejected topic"
+
+echo "-- MESSAGE_TTL=2, MAX_TOPICS=1 on an empty storage dir"
+recreate API_TOKEN="$TOKEN" STORAGE_PATH=/tmp/agentntfy-ttl MAX_TOPICS=1 MESSAGE_TTL=2
+docker compose exec -T app sh -c 'rm -rf /tmp/agentntfy-ttl && mkdir -p /tmp/agentntfy-ttl/topics /tmp/agentntfy-ttl/locks /tmp/agentntfy-ttl/corrupt /tmp/agentntfy-ttl/logs /tmp/agentntfy-ttl/ratelimit && chown -R www-data /tmp/agentntfy-ttl'
+req POST "/ttl-old" "${AUTH[@]}" -d "soon gone"; expect_status 200 "message stored"
+req GET "/ttl-old/raw?poll=1" "${AUTH[@]}"; expect_body "soon gone" "fresh message readable"
+req POST "/ttl-new" "${AUTH[@]}" -d "x"; expect_status 507 "second topic over MAX_TOPICS=1 while the first is live"
+sleep 4
+req GET "/ttl-old/raw?poll=1" "${AUTH[@]}"; expect_body "" "expired message no longer returned"
+req GET "/api/topics" "${AUTH[@]}"; expect_json '[.topics[].topic]' '[]' "fully expired topic hidden from the list"
+req POST "/ttl-new" "${AUTH[@]}" -d "fresh"; expect_status 200 "expired topic freed its slot for a new topic"
+docker compose exec -T app sh -c 'test ! -e /tmp/agentntfy-ttl/topics/ttl-old.json' && pass "expired topic file purged" || die "expired topic file still on disk"
 
 echo "-- corrupt topic file self-heals"
 recreate API_TOKEN="$TOKEN"

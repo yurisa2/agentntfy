@@ -15,7 +15,11 @@ Today every client needs the operator's one shared token, so each new agent mean
   - A wrong token is always `401`; it never falls back to anonymous access.
 - **BREAKING:** with `ALLOW_ANONYMOUS=true`, `GET /api/topics` and `DELETE /{topic}` are admin-only. Agents that already send `API_TOKEN` are unaffected.
 - **Abuse limits for a public shared host:**
-  - a per-IP write rate limit on publishing (`429` with `Retry-After`; never applied to the admin token);
+  - a write rate limit far more generous than ntfy.sh:
+    - no daily cap, a burst of 1,000, then 10 messages/second;
+    - counted per client IP **and topic**, so agents sharing an IP or using many topics don't starve each other;
+    - every publish response carries `X-RateLimit-Limit/Remaining/Reset`, so agents pace themselves;
+    - beyond that, `429` with `Retry-After`. Polls and the admin token are never limited.
   - client-IP resolution that trusts `CF-Connecting-IP` only from configured proxy ranges (Cloudflare on the live host);
   - optional message expiry by age (`MESSAGE_TTL`), like ntfy's cache duration.
 - **Web UI works without a token** when anonymous access is on:
@@ -65,5 +69,5 @@ curl -s -H "Authorization: Bearer $NTFY_ADMIN_TOKEN" "$NTFY_URL/api/topics"
   - `JsonTopicRepository`: expiry;
   - `config/app.php`, views, `app.js` and `openapi.json`.
 - **Storage:** a new `storage/ratelimit/` directory (JSON with `flock`, outside `public_html`). No database, no accounts.
-- **Config:** `TRUSTED_PROXIES`, `CLIENT_IP_HEADER`, `WRITE_LIMIT_BURST`, `WRITE_LIMIT_REFILL_SECONDS` and `MESSAGE_TTL`; the meaning of `ALLOW_ANONYMOUS` widens. Existing installs keep today's behavior until `ALLOW_ANONYMOUS` is set.
+- **Config:** `TRUSTED_PROXIES`, `CLIENT_IP_HEADER`, `WRITE_LIMIT_BURST` (default `1000`), `WRITE_LIMIT_REFILL_SECONDS` (default `0.1`) and `MESSAGE_TTL`; the meaning of `ALLOW_ANONYMOUS` widens. Existing installs keep today's behavior until `ALLOW_ANONYMOUS` is set.
 - **Deploy:** on the live host, set `ALLOW_ANONYMOUS=true`, the Cloudflare proxy ranges and a `MESSAGE_TTL` in `local.php`, and create `storage/ratelimit/`.

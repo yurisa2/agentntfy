@@ -1,6 +1,7 @@
 /*
  * AgentNtfy web inspector. The HTML pages are data-free shells: every topic and
- * message comes from the token-protected API. All dynamic text is inserted with
+ * message comes from the API. Open (anonymous) topics work without a token; the
+ * admin token is only sent when the user stored one. All dynamic text is inserted with
  * textContent, never parsed as HTML; config arrives via data-* attributes because the
  * CSP forbids inline scripts.
  */
@@ -12,6 +13,7 @@
   var topic = (body.dataset.topic || '').trim();
   var TOKEN_KEY = 'agentntfy_api_token';
   var POLL_MS = 3000;
+  var needToken = false; // set after a 401 without a stored token; cleared when one is saved
 
   var tokenInput = document.getElementById('api-token-input');
   var saveTokenBtn = document.getElementById('save-token-btn');
@@ -52,10 +54,16 @@
     }
   }
 
-  // Any 401: forget the stored token and ask again.
+  // 401: a stored token was rejected -> forget it and ask again; no token -> this
+  // server (or route) needs one.
   function handleUnauthorized() {
-    setToken('');
-    promptForToken('Token rejected. Enter a valid API token above.');
+    if (getToken()) {
+      setToken('');
+      promptForToken('Token rejected. Enter a valid token above.');
+    } else {
+      promptForToken('This server requires a token for this. Enter it above.');
+    }
+    needToken = true;
   }
 
   function refresh() {
@@ -77,11 +85,37 @@
   if (saveTokenBtn && tokenInput) {
     saveTokenBtn.addEventListener('click', function () {
       setToken(tokenInput.value.trim());
+      needToken = false;
       refresh();
     });
   }
 
   // ---- Dashboard -------------------------------------------------------
+
+  // Hard-to-guess topic names: on an open server the name is the only secret.
+  function randomTopicName(length) {
+    var alphabet = 'abcdefghijklmnopqrstuvwxyz0123456789';
+    var out = '';
+    var buf = new Uint8Array(1);
+    while (out.length < length) {
+      window.crypto.getRandomValues(buf);
+      if (buf[0] < 252) { // 252 = 7 * 36: reject the tail to avoid modulo bias
+        out += alphabet.charAt(buf[0] % 36);
+      }
+    }
+    return out;
+  }
+
+  var randomTopicBtn = document.getElementById('random-topic-btn');
+  if (randomTopicBtn) {
+    randomTopicBtn.addEventListener('click', function () {
+      var input = document.getElementById('new-topic-name');
+      if (input) {
+        input.value = randomTopicName(16);
+        input.focus();
+      }
+    });
+  }
 
   var openTopicForm = document.getElementById('open-topic-form');
   if (openTopicForm) {
@@ -100,17 +134,26 @@
     if (!list) {
       return;
     }
+    function clearList() {
+      while (list.firstChild) {
+        list.removeChild(list.firstChild);
+      }
+    }
     if (!getToken()) {
-      promptForToken('Set your API token above to load topics.');
+      clearList();
+      // Listing topics is admin-only: topic names are secrets on an open server.
+      setText('topics-status', 'The topic list is for the operator: enter the admin token above to see it.');
       return;
     }
     fetch(basePath + '/api/topics', { headers: authHeaders(), cache: 'no-store' })
       .then(function (res) {
         if (res.status === 401) {
+          clearList();
           handleUnauthorized();
           return null;
         }
         if (!res.ok) {
+          clearList();
           setText('topics-status', 'Error ' + res.status);
           return null;
         }
@@ -120,9 +163,7 @@
         if (!data || !Array.isArray(data.topics)) {
           return;
         }
-        while (list.firstChild) {
-          list.removeChild(list.firstChild);
-        }
+        clearList();
         setText('topics-status', data.topics.length === 0
           ? 'No topics yet. Publish a message via curl or open a topic above.'
           : '');
@@ -201,9 +242,8 @@
   }
 
   function pollMessages() {
-    if (!getToken()) {
-      promptForToken('Enter your API token above to watch this topic.');
-      return;
+    if (needToken && !getToken()) {
+      return; // wait for the user to enter a token after a 401
     }
     if (polling) {
       return;
@@ -253,10 +293,6 @@
   if (publishForm) {
     publishForm.addEventListener('submit', function (e) {
       e.preventDefault();
-      if (!getToken()) {
-        promptForToken('Enter your API token above before posting.');
-        return;
-      }
       var titleEl = document.getElementById('msg-title');
       var prioEl = document.getElementById('msg-priority');
       var tagsEl = document.getElementById('msg-tags');
@@ -280,6 +316,12 @@
         .then(function (res) {
           if (res.status === 401) {
             handleUnauthorized();
+            return null;
+          }
+          if (res.status === 429) {
+            // Keep the draft; tell the user when to retry.
+            var wait = res.headers.get('Retry-After') || '1';
+            setText('poll-status', 'Slow down: try again in ' + wait + ' s');
             return null;
           }
           if (!res.ok) {

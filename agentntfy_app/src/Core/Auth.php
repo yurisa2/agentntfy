@@ -14,27 +14,67 @@ class Auth
         $this->allowAnonymous = $allowAnonymous;
     }
 
+    public const ADMIN = 'admin';
+    public const ANONYMOUS = 'anonymous';
+    public const INVALID = 'invalid';
+
     /**
-     * Returns true if authorized; otherwise sends 503 or 401 and returns false.
+     * Who is calling: ADMIN (token matches API_TOKEN), ANONYMOUS (no credentials)
+     * or INVALID (credentials present but wrong). Never falls back to anonymous.
      */
-    public function enforce(Request $request): bool
+    public function resolve(Request $request): string
+    {
+        $provided = $this->extractToken($request);
+        if ($provided === null) {
+            return self::ANONYMOUS;
+        }
+        if ($this->apiToken !== '' && hash_equals($this->apiToken, $provided)) {
+            return self::ADMIN;
+        }
+        return self::INVALID;
+    }
+
+    public function allowsAnonymous(): bool
+    {
+        return $this->allowAnonymous;
+    }
+
+    /**
+     * Guard for publish and poll. Returns the caller (ADMIN or ANONYMOUS), or null
+     * after sending 503 (unconfigured) or 401.
+     */
+    public function allowPublishPoll(Request $request): ?string
+    {
+        if ($this->apiToken === '' && !$this->allowAnonymous) {
+            Response::error('server_misconfigured', 503);
+            return null;
+        }
+        $caller = $this->resolve($request);
+        if ($caller === self::ADMIN || ($caller === self::ANONYMOUS && $this->allowAnonymous)) {
+            return $caller;
+        }
+        $this->unauthorized();
+        return null;
+    }
+
+    /** Guard for admin-only routes (list and delete topics). Sends 503/401 and returns false when refused. */
+    public function allowAdmin(Request $request): bool
     {
         if ($this->apiToken === '') {
-            if ($this->allowAnonymous) {
-                return true;
-            }
             Response::error('server_misconfigured', 503);
             return false;
         }
-
-        $provided = $this->extractToken($request);
-        if ($provided === null || !hash_equals($this->apiToken, $provided)) {
-            header('WWW-Authenticate: Bearer realm="AgentNtfy"');
-            Response::error('unauthorized', 401);
-            return false;
+        if ($this->resolve($request) === self::ADMIN) {
+            return true;
         }
+        $this->unauthorized();
+        return false;
+    }
 
-        return true;
+    private function unauthorized(): void
+    {
+        header('WWW-Authenticate: Bearer realm="AgentNtfy"');
+        Response::error('unauthorized', 401);
     }
 
     private function extractToken(Request $request): ?string

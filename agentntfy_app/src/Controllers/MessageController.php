@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace AgentNtfy\Controllers;
 
+use AgentNtfy\Core\RateLimiter;
 use AgentNtfy\Core\Request;
 use AgentNtfy\Core\Response;
 use AgentNtfy\Core\Router;
@@ -17,12 +18,46 @@ class MessageController
     private TopicRepositoryInterface $repo;
     private string $basePath;
     private string $openApiPath;
+    private ?RateLimiter $writeLimiter;
+    private string $clientIp;
+    private bool $allowAnonymous;
 
-    public function __construct(TopicRepositoryInterface $repo, string $basePath = '', string $openApiPath = '')
-    {
+    public function __construct(
+        TopicRepositoryInterface $repo,
+        string $basePath = '',
+        string $openApiPath = '',
+        ?RateLimiter $writeLimiter = null,
+        string $clientIp = '',
+        bool $allowAnonymous = false
+    ) {
         $this->repo = $repo;
         $this->basePath = $basePath;
         $this->openApiPath = $openApiPath;
+        $this->writeLimiter = $writeLimiter;
+        $this->clientIp = $clientIp;
+        $this->allowAnonymous = $allowAnonymous;
+    }
+
+    /**
+     * Write rate limit for non-admin publishes, one bucket per client IP and topic.
+     * Always reports the allowance in X-RateLimit-* headers; sends 429 and returns
+     * false when the bucket is empty.
+     */
+    private function allowWrite(bool $isAdmin, string $topic): bool
+    {
+        if ($isAdmin || $this->writeLimiter === null) {
+            return true;
+        }
+        $state = $this->writeLimiter->consume('write:' . $this->clientIp . ':' . $topic);
+        header('X-RateLimit-Limit: ' . $state['limit']);
+        header('X-RateLimit-Remaining: ' . $state['remaining']);
+        header('X-RateLimit-Reset: ' . $state['reset']);
+        if ($state['retry'] > 0) {
+            header('Retry-After: ' . $state['retry']);
+            Response::error('rate_limited', 429);
+            return false;
+        }
+        return true;
     }
 
     /** GET /openapi.json: the static document with servers[0].url set to BASE_PATH (never Host). */
@@ -37,6 +72,15 @@ class MessageController
         }
         $base = rtrim($this->basePath, '/');
         $doc['servers'] = [['url' => $base === '' ? '/' : $base]];
+        if ($this->allowAnonymous) {
+            // Open topics: publish and poll need no credentials; list/delete stay admin-only.
+            $open = [['/', 'post'], ['/{topic}', 'post'], ['/{topic}', 'put'], ['/{topic}/json', 'get'], ['/{topic}/raw', 'get']];
+            foreach ($open as [$path, $method]) {
+                if (isset($doc['paths'][$path][$method])) {
+                    $doc['paths'][$path][$method]['security'] = [new \stdClass(), ['bearerAuth' => []], ['apiKeyAuth' => []]];
+                }
+            }
+        }
         Response::json($doc);
     }
 
@@ -55,8 +99,11 @@ class MessageController
     }
 
     /** POST|PUT /{topic} with a plain-text body; metadata from headers, then query params. */
-    public function publishTopic(Request $request, string $topic): void
+    public function publishTopic(Request $request, string $topic, bool $isAdmin = false): void
     {
+        if (!$this->allowWrite($isAdmin, $topic)) {
+            return;
+        }
         $body = $this->readBody($request);
         if ($body === null) {
             return;
@@ -86,7 +133,7 @@ class MessageController
     }
 
     /** POST / with a JSON body: {"topic","message", optional "title","priority","tags"}. */
-    public function publishJsonRoot(Request $request): void
+    public function publishJsonRoot(Request $request, bool $isAdmin = false): void
     {
         $raw = $this->readBody($request);
         if ($raw === null) {
@@ -106,6 +153,9 @@ class MessageController
         $topic = Router::validateTopic($data['topic']);
         if ($topic === null) {
             Response::error('invalid_topic', 400);
+            return;
+        }
+        if (!$this->allowWrite($isAdmin, $topic)) {
             return;
         }
 

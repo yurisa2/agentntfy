@@ -20,17 +20,40 @@ The client IP used for rate limits SHALL be `REMOTE_ADDR`. Only when `REMOTE_ADD
 - **THEN** the request is counted against `198.51.100.1`
 
 ### Requirement: Write rate limit
-Every publish without the admin token SHALL draw from a per-client-IP token bucket that holds `WRITE_LIMIT_BURST` writes (default `60`) and refills one write every `WRITE_LIMIT_REFILL_SECONDS` (default `5`). Polls, page loads and admin-token requests MUST NOT be limited.
+Every publish without the admin token SHALL draw from a token bucket keyed by client IP and topic. The bucket holds `WRITE_LIMIT_BURST` writes (default `1000`) and refills one every `WRITE_LIMIT_REFILL_SECONDS` (default `0.1`, i.e. 10/s). There MUST be no daily cap. Polls, page loads and admin-token requests MUST NOT be limited.
 
-#### Scenario: Burst then throttle
-- **GIVEN** the defaults and a client IP that has just published 60 messages anonymously
-- **WHEN** it publishes a 61st message within the same second
-- **THEN** the server returns HTTP `429` with a `Retry-After` of at most `5`
+#### Scenario: Agent bursts far beyond ntfy.sh limits
+- **GIVEN** the defaults
+- **WHEN** one client IP publishes 500 messages to topic `ci-status` within a few seconds
+- **THEN** every publish returns HTTP `200`
+
+#### Scenario: One busy topic does not starve another
+- **GIVEN** `WRITE_LIMIT_BURST` is `3` and a client IP has used its bucket on topic `a`
+- **WHEN** the same IP publishes to topic `b`
+- **THEN** the publish returns HTTP `200`
+
+#### Scenario: Runaway loop throttled
+- **GIVEN** `WRITE_LIMIT_BURST` is `3` and `WRITE_LIMIT_REFILL_SECONDS` is `30`
+- **WHEN** a client IP publishes a 4th message to the same topic within a second
+- **THEN** the server returns HTTP `429` with a `Retry-After` of at most `30`
 
 #### Scenario: Admin token is never throttled
-- **GIVEN** the defaults
-- **WHEN** a client publishes 100 messages in one second with the admin token
+- **GIVEN** `WRITE_LIMIT_BURST` is `3`
+- **WHEN** a client publishes 10 messages in one second to one topic with the admin token
 - **THEN** every publish returns HTTP `200`
+
+### Requirement: Remaining allowance reported
+Every rate-limited publish response (success or `429`) SHALL carry three headers so agents can pace themselves instead of hitting `429`:
+- `X-RateLimit-Limit`: the bucket size;
+- `X-RateLimit-Remaining`: whole writes left;
+- `X-RateLimit-Reset`: seconds until the bucket is full again.
+
+Admin-token responses MUST omit them.
+
+#### Scenario: Headers count down
+- **GIVEN** `WRITE_LIMIT_BURST` is `3`
+- **WHEN** a client IP publishes twice to a fresh topic
+- **THEN** the second response carries `X-RateLimit-Limit: 3` and `X-RateLimit-Remaining: 1`
 
 ### Requirement: Rate-limited response
 A rate-limited request MUST return HTTP `429` with `{"error":"rate_limited"}` and a `Retry-After` header in whole seconds, and MUST NOT store anything.

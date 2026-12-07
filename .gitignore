@@ -7,3 +7,4 @@ agentntfy_app/storage/logs/*.log
 agentntfy_app/config/local.php
 .DS_Store
 .deploy/
+agentntfy_app/storage/ratelimit/*.json

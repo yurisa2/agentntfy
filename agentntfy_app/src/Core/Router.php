@@ -54,10 +54,11 @@ class Router
                 return;
             }
             if ($method === 'POST') {
-                if (!$this->auth->enforce($request)) {
+                $caller = $this->auth->allowPublishPoll($request);
+                if ($caller === null) {
                     return;
                 }
-                $this->messages->publishJsonRoot($request);
+                $this->messages->publishJsonRoot($request, $caller === Auth::ADMIN);
                 return;
             }
             Response::error('method_not_allowed', 405);
@@ -66,7 +67,7 @@ class Router
 
         // Topic discovery API
         if ($path === '/api/topics' && $method === 'GET') {
-            if (!$this->auth->enforce($request)) {
+            if (!$this->auth->allowAdmin($request)) {
                 return;
             }
             $this->messages->listTopics();
@@ -95,14 +96,15 @@ class Router
                 return;
             }
             if ($method === 'POST' || $method === 'PUT') {
-                if (!$this->auth->enforce($request)) {
+                $caller = $this->auth->allowPublishPoll($request);
+                if ($caller === null) {
                     return;
                 }
-                $this->messages->publishTopic($request, $topic);
+                $this->messages->publishTopic($request, $topic, $caller === Auth::ADMIN);
                 return;
             }
             if ($method === 'DELETE') {
-                if (!$this->auth->enforce($request)) {
+                if (!$this->auth->allowAdmin($request)) {
                     return;
                 }
                 $this->messages->deleteTopic($topic);
@@ -116,14 +118,14 @@ class Router
         if (count($segments) === 2 && $method === 'GET') {
             $format = strtolower($segments[1]);
             if ($format === 'json') {
-                if (!$this->auth->enforce($request)) {
+                if ($this->auth->allowPublishPoll($request) === null) {
                     return;
                 }
                 $this->messages->pollJson($request, $topic);
                 return;
             }
             if ($format === 'raw') {
-                if (!$this->auth->enforce($request)) {
+                if ($this->auth->allowPublishPoll($request) === null) {
                     return;
                 }
                 $this->messages->pollRaw($request, $topic);

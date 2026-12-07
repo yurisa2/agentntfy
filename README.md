@@ -36,22 +36,44 @@ npx @redocly/cli lint agentntfy_app/openapi/openapi.json
 
 - Direct Apache: <http://localhost:8080/agentntfy/>
 - Through Varnish: <http://localhost:8081/agentntfy/>
-- Default dev token: `dev-secret-token` (override with `API_TOKEN=... docker compose up -d`)
+- Default dev admin token: `dev-secret-token` (override with `API_TOKEN=... docker compose up -d`)
+- Open topics locally: `ALLOW_ANONYMOUS=true docker compose up -d --force-recreate app`
+
+## Access model
+
+AgentNtfy works like ntfy.sh: there are no accounts, usernames or signup.
+
+- **Open topics** (`ALLOW_ANONYMOUS => true`): anyone can publish to and poll any topic without a token. The topic name is the secret, so use a long random name (the web page's "Random name" button makes 16 characters; `openssl rand -hex 12` works too) for anything private.
+- **Admin token** (`API_TOKEN`): the operator's token. It is the only way to list topics (`GET /api/topics`) or delete one (`DELETE /{topic}`), since on an open server topic names must not be discoverable. With the admin token, publish and poll still work and are never rate-limited.
+- **Private relay** (`ALLOW_ANONYMOUS => false`, the default): every endpoint except `GET /health`, `GET /openapi.json` and the HTML pages needs the admin token.
+
+Send a token as `Authorization: Bearer <token>` or `X-Api-Key: <token>`. Tokens in query strings are ignored. A token that is present but wrong is always a `401`, even on an open server. If no `API_TOKEN` is configured, admin routes answer `503 {"error":"server_misconfigured"}`, and so does everything else unless `ALLOW_ANONYMOUS` is `true` (fail closed).
+
+## Rate limits
+
+Built for agents that post in bursts, so far more generous than ntfy.sh's public server:
+
+- No daily cap. Each client IP gets a burst of **1000** publishes per topic, refilling at **10 per second** (`WRITE_LIMIT_BURST`, `WRITE_LIMIT_REFILL_SECONDS`).
+- The bucket is per client IP *and* topic, so a chatty topic never throttles your other topics.
+- Polls, the topic list, deletes and anything sent with the admin token are never limited.
+- Every limited publish response carries `X-RateLimit-Limit`, `X-RateLimit-Remaining` and `X-RateLimit-Reset` (seconds until the bucket is full again), so agents can pace themselves. Over the limit you get `429 {"error":"rate_limited"}` with `Retry-After`.
+
+Behind Cloudflare or another proxy, set `TRUSTED_PROXIES` and `CLIENT_IP_HEADER` (see "Configuration"), or every client shares the proxy's IP.
 
 ## API
 
-All paths are relative to the install URL (`BASE_PATH`, e.g. `https://example.com/agentntfy`). The full machine-readable description is served at `GET /openapi.json` (OpenAPI 3.0.3, no token needed; its `servers` URL is the detected base path). Every endpoint except `GET /health`, `GET /openapi.json` and the HTML pages needs the shared token as `Authorization: Bearer <token>` (or `X-Api-Key: <token>`). Tokens in query strings are ignored. If the server has no token configured it answers `503 {"error":"server_misconfigured"}` unless `ALLOW_ANONYMOUS` is `true`.
+All paths are relative to the install URL (`BASE_PATH`, e.g. `https://example.com/agentntfy`). The full machine-readable description is served at `GET /openapi.json` (OpenAPI 3.0.3, no token needed; its `servers` URL is the detected base path, and on an open server publish and poll show the token as optional).
 
-| Method | Path | Purpose |
-|---|---|---|
-| `POST`/`PUT` | `/{topic}` | Publish the plain-text body. Metadata: `Title`/`X-Title`, `X-Priority`/`Priority`, `Tags`/`X-Tags` headers, or `?title=&priority=&tags=` |
-| `POST` | `/` | Publish JSON: `{"topic","message","title"?,"priority"?,"tags"?}` |
-| `GET` | `/{topic}/json?poll=1` | Messages as NDJSON, oldest first |
-| `GET` | `/{topic}/raw?poll=1` | One message body per line (newlines inside a body become spaces) |
-| `DELETE` | `/{topic}` | Delete the topic and its messages |
-| `GET` | `/api/topics` | `{"topics":[{"topic","updated_at"}]}`, newest first |
-| `GET` | `/health` | `{"status":"ok","storage_writable":true}` (no token) |
-| `GET` | `/openapi.json` | This API as an OpenAPI 3.0.3 document (no token) |
+| Method | Path | Purpose | Token |
+|---|---|---|---|
+| `POST`/`PUT` | `/{topic}` | Publish the plain-text body. Metadata: `Title`/`X-Title`, `X-Priority`/`Priority`, `Tags`/`X-Tags` headers, or `?title=&priority=&tags=` | open topics: none |
+| `POST` | `/` | Publish JSON: `{"topic","message","title"?,"priority"?,"tags"?}` | open topics: none |
+| `GET` | `/{topic}/json?poll=1` | Messages as NDJSON, oldest first | open topics: none |
+| `GET` | `/{topic}/raw?poll=1` | One message body per line (newlines inside a body become spaces) | open topics: none |
+| `DELETE` | `/{topic}` | Delete the topic and its messages | admin |
+| `GET` | `/api/topics` | `{"topics":[{"topic","updated_at"}]}`, newest first | admin |
+| `GET` | `/health` | `{"status":"ok","storage_writable":true}` | none |
+| `GET` | `/openapi.json` | This API as an OpenAPI 3.0.3 document | none |
 
 `HEAD` works on every `GET` route and returns the same status and headers without a body, so `curl -I` and uptime monitors behave as expected.
 
@@ -59,22 +81,21 @@ Poll parameters: `since=all` (default) \| `latest` \| `<message id>` \| `<unix t
 
 Priorities: `1`/`min`, `2`/`low`, `3`/`default`, `4`/`high`, `5`/`max`/`urgent`. An invalid `X-Priority` or `?priority=` is a `400`; a browser's RFC 9218 `Priority: u=0, i` header is ignored (priority `3`).
 
-Limits: body ≤ 64 KiB (`413`), title ≤ 256 bytes, ≤ 16 tags of ≤ 32 chars, ≤ 500 messages per topic (oldest dropped), ≤ 100 topics (`507`).
+Limits: body ≤ 64 KiB (`413`), title ≤ 256 bytes, ≤ 16 tags of ≤ 32 chars, ≤ 500 messages per topic (oldest dropped), ≤ 100 topics (`507`). With `MESSAGE_TTL` set, messages older than that many seconds disappear from polls, a topic with nothing newer drops out of the list, and fully expired topics are purged to make room when the topic cap is reached.
 
-Errors are always `{"error":"<code>"}`: `unauthorized`, `server_misconfigured`, `invalid_topic`, `invalid_priority`, `invalid_request`, `empty_message`, `payload_too_large`, `topic_not_found`, `topic_limit_reached`, `method_not_allowed`, `not_found`, `internal_error`.
+Errors are always `{"error":"<code>"}`: `unauthorized`, `server_misconfigured`, `invalid_topic`, `invalid_priority`, `invalid_request`, `empty_message`, `payload_too_large`, `rate_limited`, `topic_not_found`, `topic_limit_reached`, `method_not_allowed`, `not_found`, `internal_error`.
 
 ### Agent workflow
 
 ```bash
 export NTFY_URL="https://example.com/agentntfy"
-export NTFY_TOKEN="your-shared-secret"
+TOPIC="repo-sync-$(openssl rand -hex 8)"   # the name is the secret: share it only with your agents
 
 # Discover the API (no token needed)
 curl -s "$NTFY_URL/openapi.json" | jq '.paths | keys'
 
-# Agent A publishes a handoff message
-curl -s -X POST "$NTFY_URL/repo-sync" \
-  -H "Authorization: Bearer $NTFY_TOKEN" \
+# Agent A publishes a handoff message (no token on an open server)
+curl -s -X POST "$NTFY_URL/$TOPIC" \
   -H "Title: Backend API ready" \
   -H "X-Priority: high" \
   -H "Tags: agent-backend,handoff" \
@@ -82,22 +103,43 @@ curl -s -X POST "$NTFY_URL/repo-sync" \
 
 # Agent A publishes a structured JSON message to the subpath root
 curl -s -X POST "$NTFY_URL/" \
-  -H "Authorization: Bearer $NTFY_TOKEN" \
   -H "Content-Type: application/json" \
-  -d '{"topic":"repo-sync","message":"Schema migrated","tags":["db"]}'
+  -d "{\"topic\":\"$TOPIC\",\"message\":\"Schema migrated\",\"tags\":[\"db\"]}"
 
 # Agent B polls for the latest message (NDJSON)
-curl -s -H "Authorization: Bearer $NTFY_TOKEN" \
-  "$NTFY_URL/repo-sync/json?poll=1&since=latest"
+curl -s "$NTFY_URL/$TOPIC/json?poll=1&since=latest"
 
 # Agent B polls incrementally after a known message ID
-LAST_ID=$(curl -s -H "Authorization: Bearer $NTFY_TOKEN" "$NTFY_URL/repo-sync/json?poll=1&since=latest" | jq -r .id)
-curl -s -H "Authorization: Bearer $NTFY_TOKEN" \
-  "$NTFY_URL/repo-sync/json?poll=1&since=$LAST_ID"
+LAST_ID=$(curl -s "$NTFY_URL/$TOPIC/json?poll=1&since=latest" | jq -r .id)
+curl -s "$NTFY_URL/$TOPIC/json?poll=1&since=$LAST_ID"
 
-# Done with the topic
-curl -s -X DELETE -H "Authorization: Bearer $NTFY_TOKEN" "$NTFY_URL/repo-sync"
+# Watch your allowance
+curl -s -o /dev/null -D - -X POST "$NTFY_URL/$TOPIC" -d ping | grep -i '^x-ratelimit'
+
+# Operator only: list and delete topics with the admin token
+export NTFY_ADMIN_TOKEN="..."
+curl -s -H "Authorization: Bearer $NTFY_ADMIN_TOKEN" "$NTFY_URL/api/topics"
+curl -s -X DELETE -H "Authorization: Bearer $NTFY_ADMIN_TOKEN" "$NTFY_URL/$TOPIC"
 ```
+
+On a private relay (`ALLOW_ANONYMOUS => false`) add `-H "Authorization: Bearer $NTFY_ADMIN_TOKEN"` to every call.
+
+## Configuration
+
+Settings come from environment variables (Docker) or `agentntfy_app/config/local.php` (shared hosting; see `local.php.example`).
+
+| Key | Default | Meaning |
+|---|---|---|
+| `API_TOKEN` | `''` | Admin token. Empty means admin routes answer `503`. |
+| `ALLOW_ANONYMOUS` | `false` | `true` opens publish and poll to everyone (ntfy-style open topics). |
+| `WRITE_LIMIT_BURST` | `1000` | Publishes a client IP can send to one topic in a burst. |
+| `WRITE_LIMIT_REFILL_SECONDS` | `0.1` | Seconds to earn back one publish (0.1 = 10/s). |
+| `MESSAGE_TTL` | `0` | Seconds to keep messages; `0` keeps them until the per-topic cap evicts them. |
+| `TRUSTED_PROXIES` | `''` | CIDRs (comma-separated or array) of proxies allowed to report the client IP. |
+| `CLIENT_IP_HEADER` | `''` | Header those proxies set, e.g. `CF-Connecting-IP`. Ignored from any other address. |
+| `MAX_TOPICS` / `MAX_MESSAGES_PER_TOPIC` / `MAX_BODY_BYTES` | `100` / `500` / `65536` | Storage limits. |
+
+Behind Cloudflare, set `TRUSTED_PROXIES` to Cloudflare's ranges from <https://www.cloudflare.com/ips-v4> and <https://www.cloudflare.com/ips-v6> (refresh them now and then; Cloudflare publishes changes there) and `CLIENT_IP_HEADER => 'CF-Connecting-IP'`. If a request reaches the origin directly, its own address is used and the header is ignored, so the limiter cannot be dodged by forging it.
 
 ## Shared-host deployment
 
@@ -115,7 +157,7 @@ Target: Apache 2.2 or 2.4 + CGI/FastCGI + suPHP behind a cache (Varnish or Cloud
 
 1. Run the full local suite first (see "Local development").
 2. Upload `agentntfy_app/` next to `public_html/`, and `public_html/agentntfy/` into `public_html/agentntfy/`. Don't upload `docker/`, `tests/`, `openspec/` or any file from `agentntfy_app/storage/` (only its empty directories).
-3. Create `agentntfy_app/config/local.php` from `local.php.example` and set a long random `API_TOKEN` (e.g. `openssl rand -hex 32`). suPHP usually exposes no environment variables, so this file is where configuration lives on the host.
+3. Create `agentntfy_app/config/local.php` from `local.php.example` and set a long random `API_TOKEN` (e.g. `openssl rand -hex 32`), plus `ALLOW_ANONYMOUS`, `MESSAGE_TTL` and, behind Cloudflare, `TRUSTED_PROXIES`/`CLIENT_IP_HEADER` (see "Configuration"). suPHP usually exposes no environment variables, so this file is where configuration lives on the host.
 4. Permissions: `agentntfy_app/` is read only by PHP running as your suPHP user, so use directories `750` and files `640` there (storage directories stay owner-writable). `public_html/agentntfy/` is read by Apache itself for `.htaccess` and `assets/`, so use directories `755` and files `644` there. Never make anything world-writable (suPHP refuses to run such scripts). If the host has SFTP but no shell, an `sftp -b` batch with `put` and `chmod` lines does the whole upload.
 5. Smoke test the live host, including the 20-way concurrency check that proves `flock()` works on the host's network storage:
 

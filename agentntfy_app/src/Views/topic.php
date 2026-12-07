@@ -8,7 +8,7 @@
     <pre><code># API description (OpenAPI 3.0, no token needed)
 curl -s "<?= $e($fullBase) ?>/openapi.json"
 
-# Publish
+# Publish (drop the Authorization header if this server has open topics)
 curl -s -X POST "<?= $e($fullBase) ?>/<?= $e($topic) ?>" \
   -H "Authorization: Bearer $NTFY_TOKEN" \
   -H "Title: Update" -H "X-Priority: high" -H "Tags: agent" \

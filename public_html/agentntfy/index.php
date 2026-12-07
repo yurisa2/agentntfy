@@ -3,6 +3,8 @@ declare(strict_types=1);
 
 // Front controller. Everything private lives two levels up, outside public_html.
 header_remove('X-Powered-By');
+// suPHP often runs with umask 000; keep storage files private to the owner (640/750).
+umask(0027);
 
 $appRoot = dirname(__DIR__, 2) . '/agentntfy_app';
 require $appRoot . '/src/autoload.php';
@@ -26,12 +28,24 @@ $auth = new \AgentNtfy\Core\Auth($config['API_TOKEN'], $config['ALLOW_ANONYMOUS'
 $repo = new \AgentNtfy\Repositories\JsonTopicRepository(
     $config['STORAGE_PATH'],
     $config['MAX_TOPICS'],
-    $config['MAX_MESSAGES_PER_TOPIC']
+    $config['MAX_MESSAGES_PER_TOPIC'],
+    $config['MESSAGE_TTL']
 );
 
 $router = new \AgentNtfy\Core\Router(
     $auth,
-    new \AgentNtfy\Controllers\MessageController($repo, $config['BASE_PATH'], $appRoot . '/openapi/openapi.json'),
+    new \AgentNtfy\Controllers\MessageController(
+        $repo,
+        $config['BASE_PATH'],
+        $appRoot . '/openapi/openapi.json',
+        new \AgentNtfy\Core\RateLimiter(
+            $config['STORAGE_PATH'] . '/ratelimit',
+            $config['WRITE_LIMIT_BURST'],
+            $config['WRITE_LIMIT_REFILL_SECONDS']
+        ),
+        \AgentNtfy\Core\ClientIp::resolve($_SERVER, $config['TRUSTED_PROXIES'], $config['CLIENT_IP_HEADER']),
+        $config['ALLOW_ANONYMOUS']
+    ),
     new \AgentNtfy\Controllers\UiController($config['BASE_PATH'], $appRoot . '/src/Views')
 );
 $router->dispatch($request);

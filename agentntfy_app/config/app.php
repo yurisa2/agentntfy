@@ -20,6 +20,12 @@ return (static function (): array {
         'MAX_BODY_BYTES'         => 65536,
         'API_TOKEN'              => '',
         'ALLOW_ANONYMOUS'        => false,
+        // Rate limiting (topic-access / abuse-limits)
+        'TRUSTED_PROXIES'        => '',   // comma-separated CIDRs, e.g. Cloudflare ranges
+        'CLIENT_IP_HEADER'       => '',   // e.g. CF-Connecting-IP; used only from TRUSTED_PROXIES
+        'WRITE_LIMIT_BURST'      => 1000, // generous: no daily cap, unlike ntfy.sh
+        'WRITE_LIMIT_REFILL_SECONDS' => 0.1, // 10 publishes/s per client IP and topic
+        'MESSAGE_TTL'            => 0,    // seconds; 0 keeps messages until evicted by MAX_MESSAGES_PER_TOPIC
     ];
 
     foreach (array_keys($config) as $key) {
@@ -52,5 +58,14 @@ return (static function (): array {
         'MAX_BODY_BYTES'         => max(1, (int) $config['MAX_BODY_BYTES']),
         'API_TOKEN'              => trim((string) $config['API_TOKEN']),
         'ALLOW_ANONYMOUS'        => $toBool($config['ALLOW_ANONYMOUS']),
+        'TRUSTED_PROXIES'        => array_values(array_filter(array_map('trim',
+            is_array($config['TRUSTED_PROXIES']) ? $config['TRUSTED_PROXIES'] : explode(',', (string) $config['TRUSTED_PROXIES'])
+        ), static function ($v): bool {
+            return $v !== '';
+        })),
+        'CLIENT_IP_HEADER'       => trim((string) $config['CLIENT_IP_HEADER']),
+        'WRITE_LIMIT_BURST'      => max(1, (int) $config['WRITE_LIMIT_BURST']),
+        'WRITE_LIMIT_REFILL_SECONDS' => max(0.001, (float) $config['WRITE_LIMIT_REFILL_SECONDS']),
+        'MESSAGE_TTL'            => max(0, (int) $config['MESSAGE_TTL']),
     ];
 })();

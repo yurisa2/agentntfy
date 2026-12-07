@@ -27,15 +27,19 @@ The live host is Apache 2.2 + suPHP behind Cloudflare. `REMOTE_ADDR` is therefor
    - 401 keeps the `WWW-Authenticate: Bearer realm="AgentNtfy"` header.
    - *Alternative:* a per-route permission table. That's more structure than two guards need.
 
-2. **Write rate limit: a file-backed token bucket per client IP.**
-   - Stored as `storage/ratelimit/<sha256(ip)>.json` holding `{tokens, updated}`, updated under `flock` on its own file.
-   - The check runs in `MessageController` before the body is stored, for non-admin publishes only, consuming one token per attempt.
-   - Refill is `elapsed / WRITE_LIMIT_REFILL_SECONDS`, capped at `WRITE_LIMIT_BURST`.
-   - When empty, it returns 429 with `Retry-After = ceil(refill - fractional progress)`.
-   - Hashing the IP keeps raw addresses off disk. On roughly 1% of writes, files untouched for over a day are deleted, so the directory stays small.
+2. **Write rate limit: a generous, file-backed token bucket per client IP and topic.**
+   - Stored as `storage/ratelimit/<sha256("write:" ip ":" topic)>.json` holding `{tokens, updated}`, updated under `flock` on its own file.
+   - Defaults are burst `1000`, refill `0.1` s (10/s) and no daily cap. Compare ntfy.sh's 60 burst, 1 per 5 s and 250/day for free users: agents doing CI fan-out or chat bursts never notice the limit, but a runaway loop is stopped within seconds.
+   - Keying by topic as well as IP means a fleet of agents behind one NAT, or one agent juggling many topics, doesn't share one bucket.
+   - The check runs in `MessageController` for non-admin publishes, consuming one token per attempt. For `POST /` it runs once the JSON topic is known.
+   - `consume()` returns `{retry, limit, remaining, reset}`:
+     - every limited publish response carries `X-RateLimit-Limit`, `X-RateLimit-Remaining` and `X-RateLimit-Reset`, where reset is the seconds until the bucket is full;
+     - an empty bucket gets 429 with `Retry-After = ceil(missing fraction × refill)`.
+   - Hashing keeps raw IPs off disk. On roughly 1% of writes, files untouched for over a day are deleted, since a bucket refills completely in under two minutes.
    - *Alternatives:*
      - APCu is not reliably available under CGI, and its memory is per process.
      - A global counter file would serialize every publish on one lock.
+     - A per-IP-only key would starve parallel agents behind one address.
 
 3. **Client IP from trusted proxies only.**
    - `TRUSTED_PROXIES` is a comma-separated CIDR list (IPv4 and IPv6). It's matched with `inet_pton` and a bitmask compare, which needs no extensions beyond PHP 8.0 core.

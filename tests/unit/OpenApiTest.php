@@ -104,6 +104,28 @@ return [
             }
         }
     },
+    'served document marks publish/poll optional only in anonymous mode' => function (): void {
+        $open = [['/', 'post'], ['/{topic}', 'post'], ['/{topic}', 'put'], ['/{topic}/json', 'get'], ['/{topic}/raw', 'get']];
+        $adminOnly = [['/api/topics', 'get'], ['/{topic}', 'delete']];
+        foreach ([false, true] as $anon) {
+            $doc = json_decode(dispatch_request('GET', '/agentntfy/openapi.json', [], ['anonymous' => $anon])['body'], true);
+            foreach ($open as [$path, $method]) {
+                $security = $doc['paths'][$path][$method]['security'] ?? $doc['security'];
+                assert_same($anon, in_array([], $security, true), strtoupper($method) . " $path optional when anonymous=" . var_export($anon, true));
+            }
+            foreach ($adminOnly as [$path, $method]) {
+                $security = $doc['paths'][$path][$method]['security'] ?? $doc['security'];
+                assert_true(!in_array([], $security, true), strtoupper($method) . " $path never optional");
+            }
+        }
+    },
+    'publish operations document 429 with Retry-After' => function (): void {
+        $doc = openapi_doc();
+        assert_true(isset($doc['components']['responses']['RateLimited']['headers']['Retry-After']), 'Retry-After header');
+        foreach ([['/', 'post'], ['/{topic}', 'post'], ['/{topic}', 'put']] as [$path, $method]) {
+            assert_same('#/components/responses/RateLimited', $doc['paths'][$path][$method]['responses']['429']['$ref'] ?? null, strtoupper($method) . " $path 429");
+        }
+    },
     'every emitted error code is documented' => function (): void {
         $documented = openapi_doc()['components']['schemas']['Error']['properties']['error']['enum'];
         $emitted = ['internal_error'];

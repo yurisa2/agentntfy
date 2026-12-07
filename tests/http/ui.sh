@@ -20,6 +20,7 @@ expect_body_lacks "<?xml" "no <?xml"
 printf '%s' "$BODY" | grep -q "data-base-path=\"$BASE_PATH_ONLY\"" && pass "data-base-path carries BASE_PATH" || die "data-base-path" "${BODY:0:400}"
 printf '%s' "$BODY" | grep -q "src=\"$BASE_PATH_ONLY/assets/app.js\"" && pass "script URL prefixed with BASE_PATH" || die "script URL"
 printf '%s' "$BODY" | grep -Eq ' on[a-z]+=' && die "inline event handler found" || pass "no inline event handlers"
+printf '%s' "$BODY" | grep -q 'id="random-topic-btn"' && pass "random topic name control present" || die "random-topic-btn missing"
 
 req GET "/$T"
 expect_status 200 "topic inspector served"

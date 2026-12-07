@@ -16,6 +16,9 @@ use RuntimeException;
  * - Reads take no lock: rename() means readers see a whole old or whole new file.
  * - Lock files are never deleted (see design.md, decision 7).
  * - There is no global index; topics are discovered with glob().
+ * - With MESSAGE_TTL > 0, messages older than the TTL are never returned, are
+ *   pruned on the next write, and fully expired topics are hidden from the list
+ *   and purged when a new topic needs their MAX_TOPICS slot.
  */
 class JsonTopicRepository implements TopicRepositoryInterface
 {
@@ -27,15 +30,79 @@ class JsonTopicRepository implements TopicRepositoryInterface
     private string $corruptDir;
     private int $maxTopics;
     private int $maxMessagesPerTopic;
+    private int $messageTtl;
+    /** @var callable */
+    private $clock;
 
-    public function __construct(string $storagePath, int $maxTopics = 100, int $maxMessagesPerTopic = 500)
-    {
+    public function __construct(
+        string $storagePath,
+        int $maxTopics = 100,
+        int $maxMessagesPerTopic = 500,
+        int $messageTtl = 0,
+        ?callable $clock = null
+    ) {
         $storagePath = rtrim($storagePath, '/');
         $this->topicsDir = $storagePath . '/topics';
         $this->locksDir = $storagePath . '/locks';
         $this->corruptDir = $storagePath . '/corrupt';
         $this->maxTopics = $maxTopics;
         $this->maxMessagesPerTopic = $maxMessagesPerTopic;
+        $this->messageTtl = max(0, $messageTtl);
+        $this->clock = $clock ?? static function (): int {
+            return time();
+        };
+    }
+
+    /** Unix time before which messages are expired, or null when MESSAGE_TTL is off. */
+    private function expiryCutoff(): ?int
+    {
+        return $this->messageTtl > 0 ? (int) ($this->clock)() - $this->messageTtl : null;
+    }
+
+    /**
+     * @param array<int, array<string, mixed>> $messages
+     * @return array<int, array<string, mixed>>
+     */
+    private function dropExpired(array $messages): array
+    {
+        $cutoff = $this->expiryCutoff();
+        if ($cutoff === null) {
+            return $messages;
+        }
+        return array_values(array_filter($messages, static function (array $msg) use ($cutoff): bool {
+            return (int) ($msg['time'] ?? 0) >= $cutoff;
+        }));
+    }
+
+    /** True when every message in the topic file is expired (its last write is older than the TTL). */
+    private function isFullyExpired(string $file): bool
+    {
+        $cutoff = $this->expiryCutoff();
+        if ($cutoff === null) {
+            return false;
+        }
+        clearstatcache(true, $file);
+        $mtime = @filemtime($file);
+        return $mtime !== false && $mtime < $cutoff;
+    }
+
+    /** Deletes fully expired topic files, each under its own topic lock. Caller holds the create lock. */
+    private function purgeExpiredTopics(): void
+    {
+        foreach (glob($this->topicsDir . '/*.json') ?: [] as $file) {
+            if (!$this->isFullyExpired($file)) {
+                continue;
+            }
+            $topic = basename($file, '.json');
+            $topicLock = $this->lock($topic . '.lock');
+            try {
+                if (is_file($file) && $this->isFullyExpired($file)) {
+                    @unlink($file);
+                }
+            } finally {
+                $this->unlock($topicLock);
+            }
+        }
     }
 
     public function isWritable(): bool
@@ -56,6 +123,9 @@ class JsonTopicRepository implements TopicRepositoryInterface
         try {
             if (!is_file($topicFile)) {
                 $createLock = $this->lock(self::CREATE_LOCK);
+                if (!is_file($topicFile) && $this->countTopics() >= $this->maxTopics && $this->messageTtl > 0) {
+                    $this->purgeExpiredTopics();
+                }
                 if (!is_file($topicFile) && $this->countTopics() >= $this->maxTopics) {
                     throw new TopicLimitException('Maximum topic limit reached');
                 }
@@ -63,7 +133,7 @@ class JsonTopicRepository implements TopicRepositoryInterface
 
             $topicLock = $this->lock($topic . '.lock');
             try {
-                $messages = $this->readMessages($topic, true) ?? [];
+                $messages = $this->dropExpired($this->readMessages($topic, true) ?? []);
                 $record = $message->toArray();
                 $messages[] = $record;
                 if (count($messages) > $this->maxMessagesPerTopic) {
@@ -103,6 +173,8 @@ class JsonTopicRepository implements TopicRepositoryInterface
             }
         }
 
+        $messages = $this->dropExpired($messages);
+
         $since = trim($since);
         if ($since !== '' && $since !== 'all' && $since !== 'latest') {
             if (preg_match('/^\d{1,11}$/', $since) === 1) {
@@ -135,8 +207,8 @@ class JsonTopicRepository implements TopicRepositoryInterface
         foreach (glob($this->topicsDir . '/*.json') ?: [] as $file) {
             clearstatcache(true, $file);
             $mtime = @filemtime($file);
-            if ($mtime === false) {
-                continue; // deleted between glob() and stat
+            if ($mtime === false || $this->isFullyExpired($file)) {
+                continue; // deleted between glob() and stat, or every message expired
             }
             $topics[] = ['topic' => basename($file, '.json'), 'updated_at' => (int) $mtime];
         }

@@ -101,8 +101,8 @@ function dispatch_request(string $method, string $uri, array $headers = [], arra
 
     $repo = new \AgentNtfy\Repositories\JsonTopicRepository($storage, 100, 500);
     $router = new \AgentNtfy\Core\Router(
-        new \AgentNtfy\Core\Auth($token, false),
-        new \AgentNtfy\Controllers\MessageController($repo, $basePath, APP_ROOT . '/openapi/openapi.json'),
+        new \AgentNtfy\Core\Auth($token, (bool) ($opts['anonymous'] ?? false)),
+        new \AgentNtfy\Controllers\MessageController($repo, $basePath, APP_ROOT . '/openapi/openapi.json', $opts['limiter'] ?? null, '127.0.0.1', (bool) ($opts['anonymous'] ?? false)),
         new \AgentNtfy\Controllers\UiController($basePath, APP_ROOT . '/src/Views')
     );
 
