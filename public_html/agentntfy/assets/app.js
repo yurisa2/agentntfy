@@ -39,6 +39,14 @@
     return headers;
   }
 
+  ['poll-status', 'topics-status'].forEach(function (id) {
+    var el = document.getElementById(id);
+    if (el) {
+      el.setAttribute('role', 'status');
+      el.setAttribute('aria-live', 'polite');
+    }
+  });
+
   function setText(id, text) {
     var el = document.getElementById(id);
     if (el) {
@@ -198,6 +206,96 @@
   var seenIds = Object.create(null);
   var polling = false;
 
+  var VIEW_KEY = 'agentntfy_ct1_view';
+  var VIEWS = ['raw', 'fields', 'plain'];
+  var VIEW_LABELS = { raw: 'Raw', fields: 'Fields', plain: 'Plain' };
+  var COLLAPSE_CHARS = 400;
+  var COLLAPSE_LINES = 6;
+  var KIND_LABELS = { human: 'Human', reply: 'Reply', signed: 'Signed frame' };
+  var messages = [];          // stored messages, in first-seen order
+  var indexById = Object.create(null);
+  var showRawIds = Object.create(null);   // per-message "raw" control open
+  var expandedIds = Object.create(null);  // "Show all" open
+  var dirty = false;
+  var announceReady = false;  // false until the first poll finished: no backlog announcement
+  var view = readView();
+  var viewButtons = {};
+  var live = document.createElement('div');
+  live.className = 'sr-only';
+  live.setAttribute('aria-live', 'polite');
+  live.setAttribute('role', 'status');
+  document.body.appendChild(live);
+
+  function readView() {
+    try {
+      var v = window.localStorage.getItem(VIEW_KEY);
+      return VIEWS.indexOf(v) >= 0 ? v : 'raw';
+    } catch (e) {
+      return 'raw';
+    }
+  }
+
+  function setView(v) {
+    view = v;
+    try {
+      window.localStorage.setItem(VIEW_KEY, v);
+    } catch (e) {
+      // storage blocked: the choice just is not remembered
+    }
+    VIEWS.forEach(function (name) {
+      var on = name === v;
+      viewButtons[name].setAttribute('aria-checked', on ? 'true' : 'false');
+      viewButtons[name].tabIndex = on ? 0 : -1;
+    });
+    renderAll();
+  }
+
+  function buildViewControl() {
+    if (!feed || !feed.parentNode) {
+      return;
+    }
+    var wrap = document.createElement('div');
+    wrap.className = 'view-control';
+    var label = document.createElement('span');
+    label.className = 'muted';
+    label.id = 'view-control-label';
+    label.textContent = 'View';
+    var group = document.createElement('div');
+    group.setAttribute('role', 'radiogroup');
+    group.setAttribute('aria-labelledby', 'view-control-label');
+    VIEWS.forEach(function (name, i) {
+      var b = document.createElement('button');
+      b.type = 'button';
+      b.setAttribute('role', 'radio');
+      b.textContent = VIEW_LABELS[name];
+      b.addEventListener('click', function () { setView(name); });
+      b.addEventListener('keydown', function (e) {
+        var step = e.key === 'ArrowRight' || e.key === 'ArrowDown' ? 1
+          : e.key === 'ArrowLeft' || e.key === 'ArrowUp' ? -1 : 0;
+        if (step) {
+          e.preventDefault();
+          var next = VIEWS[(i + step + VIEWS.length) % VIEWS.length];
+          setView(next);
+          viewButtons[next].focus();
+        }
+      });
+      viewButtons[name] = b;
+      group.appendChild(b);
+    });
+    wrap.appendChild(label);
+    wrap.appendChild(group);
+    feed.parentNode.insertBefore(wrap, feed);
+    setView(view);
+  }
+
+  // ct1.js is a separate file, loaded the way the CSP allows: a script element from this origin.
+  function loadDecoder() {
+    var s = document.createElement('script');
+    s.src = basePath + '/assets/ct1.js';
+    s.onload = function () { renderAll(); };
+    document.head.appendChild(s);
+  }
+
   function badge(className, text, title) {
     var span = document.createElement('span');
     span.className = 'badge-small ' + className;
@@ -208,37 +306,132 @@
     return span;
   }
 
-  function renderMessage(msg) {
-    if (!feed || !msg || !msg.id) {
-      return;
+  function kindOf(msg) {
+    var text = typeof msg.message === 'string' ? msg.message : '';
+    if (text.indexOf('B64:') === 0 || text.indexOf('CT1|') === 0) {
+      return 'signed';
     }
-    // An X-Sequence-ID update keeps the id: redraw it in place of the old copy.
-    var previous = seenIds[msg.id];
-    if (previous && previous.dataset.version === JSON.stringify(msg)) {
-      return;
-    }
+    return Array.isArray(msg.tags) && msg.tags.indexOf('ct-mirror') >= 0 ? 'reply' : 'human';
+  }
 
+  function button(text, onClick, expanded) {
+    var b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = text;
+    if (expanded !== undefined) {
+      b.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+    }
+    b.addEventListener('click', onClick);
+    return b;
+  }
+
+  function needsCollapse(text) {
+    return text.length > COLLAPSE_CHARS || text.split('\n').length > COLLAPSE_LINES;
+  }
+
+  function rawBlock(article, actions, msg, text) {
+    var pre = document.createElement('pre');
+    pre.className = 'msg-body';
+    pre.textContent = text;
+    article.appendChild(pre);
+    if (needsCollapse(text)) {
+      var open = !!expandedIds[msg.id];
+      if (!open) {
+        pre.className += ' collapsed';
+      }
+      actions.appendChild(button(open ? 'Show less' : 'Show all', function () {
+        expandedIds[msg.id] = !open;
+        renderAll();
+      }, open));
+    }
+  }
+
+  function decodedBlock(article, msg, frame, ctx) {
+    var s = null;
+    if (view === 'plain') {
+      s = window.CT1.sentence(frame, ctx);
+    }
+    if (s) {
+      var p = document.createElement('p');
+      p.className = 'msg-sentence';
+      p.textContent = s.text;
+      article.appendChild(p);
+      if (s.link) {
+        var a = document.createElement('a');
+        a.href = s.link;
+        a.target = '_blank';
+        a.rel = 'noopener noreferrer';
+        a.textContent = s.link;
+        var wrap = document.createElement('p');
+        wrap.appendChild(a);
+        article.appendChild(wrap);
+      }
+      return;
+    }
+    var table = document.createElement('table');
+    table.className = 'fields-table';
+    window.CT1.fields(frame).forEach(function (row) {
+      var tr = document.createElement('tr');
+      var th = document.createElement('th');
+      th.scope = 'row';
+      th.textContent = row[0];
+      var td = document.createElement('td');
+      td.textContent = row[1];
+      tr.appendChild(th);
+      tr.appendChild(td);
+      table.appendChild(tr);
+    });
+    article.appendChild(table);
+  }
+
+  function buildArticle(msg, ctx) {
+    var kind = kindOf(msg);
+    var text = typeof msg.message === 'string' ? msg.message : '';
     var article = document.createElement('article');
-    article.className = 'msg priority-' + String(Number(msg.priority) || 3);
+    article.className = 'msg kind-' + kind + ' priority-' + String(Number(msg.priority) || 3);
 
     var header = document.createElement('div');
     header.className = 'msg-header';
-
-    var titleEl = document.createElement('strong');
-    titleEl.textContent = msg.title ? String(msg.title) : '(no title)';
-    header.appendChild(titleEl);
-
+    var kindEl = document.createElement('span');
+    kindEl.className = 'kind-label';
+    kindEl.textContent = KIND_LABELS[kind];
+    header.appendChild(kindEl);
+    if (msg.title) {
+      var titleEl = document.createElement('strong');
+      titleEl.textContent = String(msg.title);
+      header.appendChild(titleEl);
+    }
     var metaEl = document.createElement('span');
-    metaEl.className = 'muted';
+    metaEl.className = 'msg-meta';
     var timeStr = msg.time ? new Date(msg.time * 1000).toLocaleString() : '';
     metaEl.textContent = 'P' + String(msg.priority || 3) + ' · ' + timeStr + ' · #' + String(msg.id);
     header.appendChild(metaEl);
     article.appendChild(header);
 
-    var pre = document.createElement('pre');
-    pre.className = 'msg-body';
-    pre.textContent = typeof msg.message === 'string' ? msg.message : '';
-    article.appendChild(pre);
+    var actions = document.createElement('div');
+    actions.className = 'msg-actions';
+    var frame = null;
+    if (view !== 'raw' && window.CT1 && kind === 'signed') {
+      frame = window.CT1.decode(text);
+    }
+    if (frame) {
+      var shown = !!showRawIds[msg.id];
+      if (shown) {
+        rawBlock(article, actions, msg, text);
+      } else {
+        decodedBlock(article, msg, frame, ctx);
+      }
+      actions.appendChild(badge('badge-unverified', 'not verified', 'The page cannot check signatures'));
+      actions.appendChild(button(shown ? 'Hide raw' : 'Raw', function () {
+        showRawIds[msg.id] = !shown;
+        renderAll();
+      }, shown));
+    } else {
+      rawBlock(article, actions, msg, text);
+    }
+    if (actions.childNodes.length > 0) {
+      article.appendChild(actions);
+    }
 
     if (Array.isArray(msg.tags) && msg.tags.length > 0) {
       var tagsWrap = document.createElement('div');
@@ -276,13 +469,76 @@
     if (badges.childNodes.length > 0) {
       article.appendChild(badges);
     }
+    return article;
+  }
 
-    article.dataset.version = JSON.stringify(msg);
-    seenIds[msg.id] = article;
-    if (previous && previous.parentNode === feed) {
-      feed.removeChild(previous);
+  // Redraw the whole feed from the stored messages: a view switch, a "raw" or "Show all"
+  // click, or a new message all use this one path. Keyboard focus is put back on the
+  // control that was used.
+  function renderAll() {
+    if (!feed) {
+      return;
     }
-    feed.appendChild(article);
+    dirty = false;
+    var active = document.activeElement;
+    var keep = null;
+    if (active && feed.contains(active)) {
+      var arts = feed.children;
+      for (var i = 0; i < arts.length; i++) {
+        if (arts[i].contains(active)) {
+          var btns = arts[i].querySelectorAll('button');
+          for (var j = 0; j < btns.length; j++) {
+            if (btns[j] === active) {
+              keep = [i, j];
+            }
+          }
+        }
+      }
+    }
+    var ctx = null;
+    if (view !== 'raw' && window.CT1) {
+      ctx = window.CT1.newCtx();
+      messages.forEach(function (m) {
+        var fr = kindOf(m) === 'signed' ? window.CT1.decode(m.message) : null;
+        if (fr) {
+          window.CT1.remember(fr, ctx);
+        }
+      });
+    }
+    while (feed.firstChild) {
+      feed.removeChild(feed.firstChild);
+    }
+    messages.forEach(function (m) {
+      feed.appendChild(buildArticle(m, ctx));
+    });
+    if (keep && feed.children[keep[0]]) {
+      var again = feed.children[keep[0]].querySelectorAll('button')[keep[1]];
+      if (again) {
+        again.focus();
+      }
+    }
+  }
+
+  function renderMessage(msg) {
+    if (!feed || !msg || !msg.id) {
+      return;
+    }
+    // An X-Sequence-ID update keeps the id: it replaces the old copy in place.
+    var at = indexById[msg.id];
+    if (at !== undefined) {
+      if (JSON.stringify(messages[at]) === JSON.stringify(msg)) {
+        return;
+      }
+      messages[at] = msg;
+    } else {
+      indexById[msg.id] = messages.length;
+      messages.push(msg);
+      if (announceReady) {
+        var who = msg.sender || msg.title || '';
+        live.textContent = 'New ' + KIND_LABELS[kindOf(msg)].toLowerCase() + ' message' + (who ? ' from ' + who : '');
+      }
+    }
+    dirty = true;
   }
 
   function pollMessages() {
@@ -331,6 +587,10 @@
       })
       .then(function () {
         polling = false;
+        announceReady = true;
+        if (dirty) {
+          renderAll();
+        }
       });
   }
 
@@ -377,6 +637,7 @@
         .then(function (msg) {
           if (msg) {
             renderMessage(msg);
+            renderAll();
             if (bodyEl) {
               bodyEl.value = '';
             }
@@ -388,6 +649,8 @@
     });
   }
 
+  buildViewControl();
+  loadDecoder();
   pollMessages();
   setInterval(pollMessages, POLL_MS);
 })();
