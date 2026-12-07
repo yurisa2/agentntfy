@@ -3,6 +3,7 @@
 #   api-auth/topic-access: fail-closed 503, ALLOW_ANONYMOUS with and without a token
 #   http-routing: uncaught errors -> 500 {"error":"internal_error"} without paths
 #   messaging-api: /health 503 when storage is not writable
+#   abuse-limits: write limits, per-topic ceiling with forged client IPs
 # Restores the default container on exit. Usage: tests/http/docker-modes.sh
 set -euo pipefail
 cd "$(dirname "$0")/../.."
@@ -78,6 +79,24 @@ for i in $(seq 1 500); do
 done
 [ "$LIMITED" = "0" ] && pass "500 rapid anonymous publishes to one topic all accepted" || die "500 rapid publishes" "$LIMITED were refused"
 req DELETE "/$BIG" "${AUTH[@]}"
+
+echo "-- per-topic ceiling with forged client IPs (TOPIC_LIMIT_BURST=5, refill 30 s)"
+# TRUSTED_PROXIES=0.0.0.0/0 makes every peer "trusted", so X-Client-IP picks the
+# client IP: the same position as the live host, where the front proxy copies a
+# client-sent CF-Connecting-IP into REMOTE_ADDR.
+recreate API_TOKEN="$TOKEN" ALLOW_ANONYMOUS=true TRUSTED_PROXIES=0.0.0.0/0 CLIENT_IP_HEADER=X-Client-IP TOPIC_LIMIT_BURST=5 TOPIC_LIMIT_REFILL_SECONDS=30
+TC="ceiling-$RUN_ID"
+req POST "/$TC" -H "X-Client-IP: 198.51.100.1" -d "ip1"; expect_status 200 "forged IP 1 accepted"
+expect_header "X-RateLimit-Limit: 5" "headers follow the tighter (topic) bucket"; expect_header "X-RateLimit-Remaining: 4" "topic remaining 4"
+for i in 2 3 4 5; do req POST "/$TC" -H "X-Client-IP: 198.51.100.$i" -d "ip$i"; [ "$STATUS" = "200" ] || die "forged IP $i refused early ($STATUS)"; done; pass "five distinct forged IPs accepted"
+req POST "/$TC" -H "X-Client-IP: 198.51.100.6" -d "ip6"; expect_status 429 "6th forged IP capped by the topic ceiling"
+expect_json . '{"error":"rate_limited"}' "429 body"; expect_header "Retry-After: [0-9]+" "Retry-After header"
+req GET "/$TC/raw?poll=1"; expect_body_lacks "ip6" "capped message not stored"
+req POST "/$TC-other" -H "X-Client-IP: 198.51.100.6" -d "elsewhere"; expect_status 200 "other topic has its own ceiling"
+req POST "/$TC" "${AUTH[@]}" -d "admin"; expect_status 200 "admin token bypasses the ceiling"
+req DELETE "/$TC" "${AUTH[@]}"; expect_status 200 "delete capped topic"
+docker compose exec -T app test ! -e "/var/www/agentntfy_app/storage/locks/$TC.lock" && pass "deleting a topic removed its lock file" || die "lock file left behind for $TC"
+req DELETE "/$TC-other" "${AUTH[@]}"
 
 echo "-- storage path missing"
 recreate API_TOKEN="$TOKEN" STORAGE_PATH=/nonexistent/storage

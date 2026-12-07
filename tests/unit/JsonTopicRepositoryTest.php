@@ -83,12 +83,12 @@ return [
             assert_same(1, count(glob("$dir/corrupt/broken.*.json") ?: []));
         });
     },
-    'delete removes the topic but keeps its lock file' => function () use ($withRepo, $msg): void {
+    'delete removes the topic and its lock file' => function () use ($withRepo, $msg): void {
         $withRepo(function (JsonTopicRepository $repo, string $dir) use ($msg): void {
             $repo->append('temp-sprint', $msg('temp-sprint', 'x'));
             assert_same(true, $repo->deleteTopic('temp-sprint'));
             assert_same(false, is_file("$dir/topics/temp-sprint.json"));
-            assert_same(true, is_file("$dir/locks/temp-sprint.lock"), 'lock file kept');
+            assert_same(false, is_file("$dir/locks/temp-sprint.lock"), 'lock file removed (harden-abuse-limits)');
             assert_same(false, $repo->deleteTopic('temp-sprint'), 'second delete reports missing');
             $repo->append('temp-sprint', $msg('temp-sprint', 'again'));
             assert_same(1, count($repo->getMessages('temp-sprint')), 'republish after delete');

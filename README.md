@@ -55,8 +55,9 @@ Built for agents that post in bursts, so far more generous than ntfy.sh's public
 
 - No daily cap. Each client IP gets a burst of **1000** publishes per topic, refilling at **10 per second** (`WRITE_LIMIT_BURST`, `WRITE_LIMIT_REFILL_SECONDS`).
 - The bucket is per client IP *and* topic, so a chatty topic never throttles your other topics.
+- Each topic also has a ceiling shared by all clients: a burst of **5000**, refilling at **50 per second** (`TOPIC_LIMIT_BURST`, `TOPIC_LIMIT_REFILL_SECONDS`). Normal agents never reach it; it caps a flood that forges client IPs to get fresh per-IP buckets. A client already throttled by its own bucket does not use up the shared ceiling.
 - Polls, the topic list, deletes and anything sent with the admin token are never limited.
-- Every limited publish response carries `X-RateLimit-Limit`, `X-RateLimit-Remaining` and `X-RateLimit-Reset` (seconds until the bucket is full again), so agents can pace themselves. Over the limit you get `429 {"error":"rate_limited"}` with `Retry-After`.
+- Every limited publish response carries `X-RateLimit-Limit`, `X-RateLimit-Remaining` and `X-RateLimit-Reset` (seconds until the bucket is full again) for whichever bucket has fewer writes left, so agents can pace themselves. Over the limit you get `429 {"error":"rate_limited"}` with `Retry-After`.
 
 Behind Cloudflare or another proxy, set `TRUSTED_PROXIES` and `CLIENT_IP_HEADER` (see "Configuration"), or every client shares the proxy's IP.
 
@@ -134,10 +135,14 @@ Settings come from environment variables (Docker) or `agentntfy_app/config/local
 | `ALLOW_ANONYMOUS` | `false` | `true` opens publish and poll to everyone (ntfy-style open topics). |
 | `WRITE_LIMIT_BURST` | `1000` | Publishes a client IP can send to one topic in a burst. |
 | `WRITE_LIMIT_REFILL_SECONDS` | `0.1` | Seconds to earn back one publish (0.1 = 10/s). |
+| `TOPIC_LIMIT_BURST` | `5000` | Publishes all clients together can send to one topic in a burst. |
+| `TOPIC_LIMIT_REFILL_SECONDS` | `0.02` | Seconds for a topic to earn back one publish (0.02 = 50/s). |
 | `MESSAGE_TTL` | `0` | Seconds to keep messages; `0` keeps them until the per-topic cap evicts them. |
 | `TRUSTED_PROXIES` | `''` | CIDRs (comma-separated or array) of proxies allowed to report the client IP. |
 | `CLIENT_IP_HEADER` | `''` | Header those proxies set, e.g. `CF-Connecting-IP`. Ignored from any other address. |
 | `MAX_TOPICS` / `MAX_MESSAGES_PER_TOPIC` / `MAX_BODY_BYTES` | `100` / `500` / `65536` | Storage limits. |
+
+Some shared hosts (including the reference one) already rewrite `REMOTE_ADDR` from a client-supplied `CF-Connecting-IP` before PHP runs, even for requests that bypass Cloudflare. PHP can't detect that, so per-IP limits there can be dodged by forging the header; the per-topic ceiling is the backstop.
 
 Behind Cloudflare, set `TRUSTED_PROXIES` to Cloudflare's ranges from <https://www.cloudflare.com/ips-v4> and <https://www.cloudflare.com/ips-v6> (refresh them now and then; Cloudflare publishes changes there) and `CLIENT_IP_HEADER => 'CF-Connecting-IP'`. If a request reaches the origin directly, its own address is used and the header is ignored, so the limiter cannot be dodged by forging it.
 

@@ -12,9 +12,12 @@ class Request
     private int $maxBodyBytes;
     private ?string $rawBody = null;
     private bool $bodyTooLarge = false;
+    private string $inputStream;
 
-    public function __construct(string $basePath = '', int $maxBodyBytes = 65536)
+    /** $inputStream is php://input in production; tests pass a file path instead. */
+    public function __construct(string $basePath = '', int $maxBodyBytes = 65536, string $inputStream = 'php://input')
     {
+        $this->inputStream = $inputStream;
         $this->method = strtoupper((string) ($_SERVER['REQUEST_METHOD'] ?? 'GET'));
         $this->maxBodyBytes = $maxBodyBytes;
         $this->query = $_GET;
@@ -110,7 +113,7 @@ class Request
             return '';
         }
 
-        $stream = fopen('php://input', 'rb');
+        $stream = @fopen($this->inputStream, 'rb');
         if ($stream === false) {
             $this->rawBody = '';
             return '';

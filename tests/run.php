@@ -102,15 +102,24 @@ function dispatch_request(string $method, string $uri, array $headers = [], arra
     $repo = new \AgentNtfy\Repositories\JsonTopicRepository($storage, 100, 500);
     $router = new \AgentNtfy\Core\Router(
         new \AgentNtfy\Core\Auth($token, (bool) ($opts['anonymous'] ?? false)),
-        new \AgentNtfy\Controllers\MessageController($repo, $basePath, APP_ROOT . '/openapi/openapi.json', $opts['limiter'] ?? null, '127.0.0.1', (bool) ($opts['anonymous'] ?? false)),
+        new \AgentNtfy\Controllers\MessageController($repo, $basePath, APP_ROOT . '/openapi/openapi.json', $opts['limiter'] ?? null, (string) ($opts['client_ip'] ?? '127.0.0.1'), (bool) ($opts['anonymous'] ?? false), $opts['topic_limiter'] ?? null),
         new \AgentNtfy\Controllers\UiController($basePath, APP_ROOT . '/src/Views')
     );
+
+    $bodyFile = null;
+    if (isset($opts['body'])) {
+        $bodyFile = tempnam(sys_get_temp_dir(), 'agentntfy-body');
+        file_put_contents($bodyFile, (string) $opts['body']);
+    }
 
     http_response_code(200);
     ob_start();
     try {
-        $router->dispatch(new \AgentNtfy\Core\Request($basePath, 65536));
+        $router->dispatch(new \AgentNtfy\Core\Request($basePath, 65536, $bodyFile ?? 'php://input'));
     } finally {
+        if ($bodyFile !== null) {
+            @unlink($bodyFile);
+        }
         $body = (string) ob_get_clean();
         $status = (int) http_response_code();
         $_SERVER = $saved;

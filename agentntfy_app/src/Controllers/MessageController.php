@@ -21,6 +21,7 @@ class MessageController
     private ?RateLimiter $writeLimiter;
     private string $clientIp;
     private bool $allowAnonymous;
+    private ?RateLimiter $topicLimiter;
 
     public function __construct(
         TopicRepositoryInterface $repo,
@@ -28,7 +29,8 @@ class MessageController
         string $openApiPath = '',
         ?RateLimiter $writeLimiter = null,
         string $clientIp = '',
-        bool $allowAnonymous = false
+        bool $allowAnonymous = false,
+        ?RateLimiter $topicLimiter = null
     ) {
         $this->repo = $repo;
         $this->basePath = $basePath;
@@ -36,19 +38,33 @@ class MessageController
         $this->writeLimiter = $writeLimiter;
         $this->clientIp = $clientIp;
         $this->allowAnonymous = $allowAnonymous;
+        $this->topicLimiter = $topicLimiter;
     }
 
     /**
-     * Write rate limit for non-admin publishes, one bucket per client IP and topic.
-     * Always reports the allowance in X-RateLimit-* headers; sends 429 and returns
-     * false when the bucket is empty.
+     * Write limits for non-admin publishes: first the bucket per client IP and topic,
+     * then (only if that allowed) the per-topic ceiling shared by all clients, which
+     * forged client IPs can't dodge. Reports the tighter bucket in X-RateLimit-*
+     * headers; sends 429 and returns false when a bucket refuses.
      */
     private function allowWrite(bool $isAdmin, string $topic): bool
     {
-        if ($isAdmin || $this->writeLimiter === null) {
+        if ($isAdmin) {
             return true;
         }
-        $state = $this->writeLimiter->consume('write:' . $this->clientIp . ':' . $topic);
+        $state = null;
+        if ($this->writeLimiter !== null) {
+            $state = $this->writeLimiter->consume('write:' . $this->clientIp . ':' . $topic);
+        }
+        if ($this->topicLimiter !== null && ($state === null || $state['retry'] === 0)) {
+            $topicState = $this->topicLimiter->consume('topic:' . $topic);
+            if ($state === null || $topicState['retry'] > 0 || $topicState['remaining'] < $state['remaining']) {
+                $state = $topicState;
+            }
+        }
+        if ($state === null) {
+            return true;
+        }
         header('X-RateLimit-Limit: ' . $state['limit']);
         header('X-RateLimit-Remaining: ' . $state['remaining']);
         header('X-RateLimit-Reset: ' . $state['reset']);

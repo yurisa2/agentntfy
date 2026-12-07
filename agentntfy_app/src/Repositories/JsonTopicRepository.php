@@ -14,7 +14,9 @@ use RuntimeException;
  * - Creating a topic additionally holds storage/locks/.create.lock so MAX_TOPICS
  *   cannot be overshot and rejected topics leave no files behind.
  * - Reads take no lock: rename() means readers see a whole old or whole new file.
- * - Lock files are never deleted (see design.md, decision 7).
+ * - Lock files can be deleted safely: after locking, lock() checks the file it
+ *   holds is still the one on disk (device + inode) and retries otherwise. Deleting
+ *   or purging a topic removes its lock file, and occasional GC removes orphans.
  * - There is no global index; topics are discovered with glob().
  * - With MESSAGE_TTL > 0, messages older than the TTL are never returned, are
  *   pruned on the next write, and fully expired topics are hidden from the list
@@ -24,6 +26,8 @@ class JsonTopicRepository implements TopicRepositoryInterface
 {
     private const JSON_FLAGS = JSON_INVALID_UTF8_SUBSTITUTE | JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE;
     private const CREATE_LOCK = '.create.lock';
+    private const LOCK_RETRIES = 50;
+    private const ORPHAN_LOCK_AGE = 3600; // seconds before a topic-less lock file is collected
 
     private string $topicsDir;
     private string $locksDir;
@@ -96,8 +100,8 @@ class JsonTopicRepository implements TopicRepositoryInterface
             $topic = basename($file, '.json');
             $topicLock = $this->lock($topic . '.lock');
             try {
-                if (is_file($file) && $this->isFullyExpired($file)) {
-                    @unlink($file);
+                if (is_file($file) && $this->isFullyExpired($file) && @unlink($file)) {
+                    $this->removeLockFile($topic);
                 }
             } finally {
                 $this->unlock($topicLock);
@@ -144,7 +148,6 @@ class JsonTopicRepository implements TopicRepositoryInterface
                     'updated_at' => time(),
                     'messages'   => array_values($messages),
                 ]);
-                return $record;
             } finally {
                 $this->unlock($topicLock);
             }
@@ -153,6 +156,8 @@ class JsonTopicRepository implements TopicRepositoryInterface
                 $this->unlock($createLock);
             }
         }
+        $this->maybeCollectOrphanedLocks();
+        return $record;
     }
 
     public function getMessages(string $topic, string $since = 'all', array $filters = []): array
@@ -225,10 +230,78 @@ class JsonTopicRepository implements TopicRepositoryInterface
         }
         $topicLock = $this->lock($topic . '.lock');
         try {
-            return @unlink($this->topicFile($topic));
+            $deleted = @unlink($this->topicFile($topic));
+            if ($deleted) {
+                $this->removeLockFile($topic);
+            }
         } finally {
             $this->unlock($topicLock);
         }
+        $this->maybeCollectOrphanedLocks();
+        return $deleted;
+    }
+
+    /** Removes a topic's lock file. The caller holds that lock and has removed the topic file. */
+    private function removeLockFile(string $topic): void
+    {
+        @unlink($this->locksDir . '/' . $topic . '.lock');
+    }
+
+    /** Test seam: true on about 1% of writes and deletes. */
+    protected function shouldCollectLocks(): bool
+    {
+        return random_int(1, 100) === 1;
+    }
+
+    /** Test seam: runs between opening a lock file and locking it. */
+    protected function afterLockOpen(string $path): void
+    {
+    }
+
+    private function maybeCollectOrphanedLocks(): void
+    {
+        if ($this->shouldCollectLocks()) {
+            $this->collectOrphanedLocks();
+        }
+    }
+
+    /**
+     * Deletes lock files whose topic file is gone and that are older than
+     * ORPHAN_LOCK_AGE. The glob skips the dotfile .create.lock. Busy locks are
+     * skipped; r+ never recreates a file and gives NFS a writable handle for LOCK_EX.
+     */
+    private function collectOrphanedLocks(): void
+    {
+        $cutoff = time() - self::ORPHAN_LOCK_AGE;
+        foreach (glob($this->locksDir . '/*.lock') ?: [] as $path) {
+            $topic = basename($path, '.lock');
+            $mtime = @filemtime($path);
+            if ($mtime === false || $mtime >= $cutoff || is_file($this->topicFile($topic))) {
+                continue;
+            }
+            $fp = @fopen($path, 'r+');
+            if ($fp === false) {
+                continue;
+            }
+            if (!flock($fp, LOCK_EX | LOCK_NB)) {
+                fclose($fp);
+                continue;
+            }
+            if ($this->isCurrentLockFile($fp, $path) && !is_file($this->topicFile($topic))) {
+                @unlink($path);
+            }
+            $this->unlock($fp);
+        }
+    }
+
+    /** @param resource $fp True when $fp is still the file at $path (same device and inode). */
+    private function isCurrentLockFile($fp, string $path): bool
+    {
+        clearstatcache(true, $path);
+        $onDisk = @stat($path);
+        $held = fstat($fp);
+        return $onDisk !== false && $held !== false
+            && $onDisk['ino'] === $held['ino'] && $onDisk['dev'] === $held['dev'];
     }
 
     private function topicFile(string $topic): string
@@ -244,15 +317,27 @@ class JsonTopicRepository implements TopicRepositoryInterface
     /** @return resource */
     private function lock(string $lockName)
     {
-        $fp = fopen($this->locksDir . '/' . $lockName, 'c');
-        if ($fp === false) {
-            throw new RuntimeException('Unable to open lock file ' . $lockName);
+        $path = $this->locksDir . '/' . $lockName;
+        for ($attempt = 0; $attempt < self::LOCK_RETRIES; $attempt++) {
+            // On network or shared-folder storage, creating a file that another process
+            // is unlinking at that instant can fail with ENOENT: treat it like a lost race.
+            $fp = @fopen($path, 'c');
+            if ($fp === false) {
+                usleep(1000 * ($attempt + 1));
+                continue;
+            }
+            $this->afterLockOpen($path);
+            if (!flock($fp, LOCK_EX)) {
+                fclose($fp);
+                throw new RuntimeException('Unable to acquire lock ' . $lockName);
+            }
+            // Another holder may have deleted this lock file while we waited: retry on the new one.
+            if ($this->isCurrentLockFile($fp, $path)) {
+                return $fp;
+            }
+            $this->unlock($fp);
         }
-        if (!flock($fp, LOCK_EX)) {
-            fclose($fp);
-            throw new RuntimeException('Unable to acquire lock ' . $lockName);
-        }
-        return $fp;
+        throw new RuntimeException('Unable to open or keep lock file ' . $lockName);
     }
 
     /** @param resource $fp */

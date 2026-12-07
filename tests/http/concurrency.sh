@@ -20,5 +20,20 @@ wait
 req GET "/api/topics" "${AUTH[@]}"
 expect_json "[.topics[].topic | select(startswith(\"$T-\"))] | length" 5 "parallel publishes to distinct topics all listed"
 
-cleanup_topic "$T"; for i in 1 2 3 4 5; do cleanup_topic "$T-$i"; done
+# Publish/delete churn on one topic: deletes remove the lock file while other
+# writers wait on it, so they must retry onto the new one (harden-abuse-limits).
+C="$T-churn"
+for i in $(seq 1 "$N"); do
+  curl -s -o /dev/null -w '%{http_code}\n' -X POST "${AUTH[@]}" -d "churn-$i" "$BASE_URL/$C" >> "$_TMP/churn-pub" &
+  curl -s -o /dev/null -w '%{http_code}\n' -X DELETE "${AUTH[@]}" "$BASE_URL/$C" >> "$_TMP/churn-del" &
+done
+wait
+grep -qv '^200$' "$_TMP/churn-pub" && die "publish failed during churn: $(sort "$_TMP/churn-pub" | uniq -c | tr '\n' ' ')" || pass "$N publishes interleaved with $N deletes all returned 200"
+grep -qvE '^(200|404)$' "$_TMP/churn-del" && die "delete failed during churn: $(sort "$_TMP/churn-del" | uniq -c | tr '\n' ' ')" || pass "deletes during churn returned 200 or 404"
+publish "$C" "after-churn" >/dev/null
+req GET "/$C/json?poll=1" "${AUTH[@]}"
+expect_status 200 "topic readable after churn"
+expect_json -s '.[-1].message' '"after-churn"' "last message intact after churn"
+
+cleanup_topic "$T"; for i in 1 2 3 4 5; do cleanup_topic "$T-$i"; done; cleanup_topic "$C"
 done_suite

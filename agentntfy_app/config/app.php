@@ -25,6 +25,8 @@ return (static function (): array {
         'CLIENT_IP_HEADER'       => '',   // e.g. CF-Connecting-IP; used only from TRUSTED_PROXIES
         'WRITE_LIMIT_BURST'      => 1000, // generous: no daily cap, unlike ntfy.sh
         'WRITE_LIMIT_REFILL_SECONDS' => 0.1, // 10 publishes/s per client IP and topic
+        'TOPIC_LIMIT_BURST'      => 5000, // per-topic ceiling shared by all clients (forged IPs can't dodge it)
+        'TOPIC_LIMIT_REFILL_SECONDS' => 0.02, // 50 publishes/s per topic
         'MESSAGE_TTL'            => 0,    // seconds; 0 keeps messages until evicted by MAX_MESSAGES_PER_TOPIC
     ];
 
@@ -66,6 +68,8 @@ return (static function (): array {
         'CLIENT_IP_HEADER'       => trim((string) $config['CLIENT_IP_HEADER']),
         'WRITE_LIMIT_BURST'      => max(1, (int) $config['WRITE_LIMIT_BURST']),
         'WRITE_LIMIT_REFILL_SECONDS' => max(0.001, (float) $config['WRITE_LIMIT_REFILL_SECONDS']),
+        'TOPIC_LIMIT_BURST'      => max(1, (int) $config['TOPIC_LIMIT_BURST']),
+        'TOPIC_LIMIT_REFILL_SECONDS' => max(0.001, (float) $config['TOPIC_LIMIT_REFILL_SECONDS']),
         'MESSAGE_TTL'            => max(0, (int) $config['MESSAGE_TTL']),
     ];
 })();

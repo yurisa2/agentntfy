@@ -44,7 +44,12 @@ $router = new \AgentNtfy\Core\Router(
             $config['WRITE_LIMIT_REFILL_SECONDS']
         ),
         \AgentNtfy\Core\ClientIp::resolve($_SERVER, $config['TRUSTED_PROXIES'], $config['CLIENT_IP_HEADER']),
-        $config['ALLOW_ANONYMOUS']
+        $config['ALLOW_ANONYMOUS'],
+        new \AgentNtfy\Core\RateLimiter(
+            $config['STORAGE_PATH'] . '/ratelimit',
+            $config['TOPIC_LIMIT_BURST'],
+            $config['TOPIC_LIMIT_REFILL_SECONDS']
+        )
     ),
     new \AgentNtfy\Controllers\UiController($config['BASE_PATH'], $appRoot . '/src/Views')
 );
