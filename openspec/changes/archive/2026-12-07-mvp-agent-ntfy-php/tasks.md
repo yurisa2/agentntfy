@@ -50,7 +50,7 @@ Source for bulk code: the Gemini scaffold (`agentntfy-scaffold.zip`). Import eac
 - [x] 6.2 Run `tests/http/all.sh http://localhost:8081/agentntfy dev-secret-token` through Varnish; additionally publish between two polls and confirm the second includes the new message with `Age: 0`
 - [x] 6.3 Concurrency: `tests/http/concurrency.sh` fires 20 parallel publishes at `:8080` and `:8081`; verify 20 NDJSON lines and an empty `storage/corrupt/`
 - [x] 6.4 Write `README.md` "Shared-host deployment" section (upload layout, `config/local.php`, permissions `750/640`, smoke test command); verify it matches design Migration Plan
-- [ ] 6.5 Live host (needs the operator): deploy, run `tests/http/all.sh https://<host>/agentntfy <token>` including concurrency; verify all pass and `storage/corrupt/` stays empty
+- [x] 6.5 Live host (needs the operator): deploy, run `tests/http/all.sh https://<host>/agentntfy <token>` including concurrency; verify all pass and `storage/corrupt/` stays empty. Done on www.sa2.com.br (Apache 2.2); the slash-less root 301 there was accepted as a known limitation on 2026-12-07 and written into the http-routing spec.
 
 ## Workflow follow-up
 

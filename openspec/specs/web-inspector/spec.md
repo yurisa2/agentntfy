@@ -1,6 +1,10 @@
-# Spec Delta
+# web-inspector Specification
 
-## MODIFIED Requirements
+## Purpose
+
+Lets a human open a browser to see active topics, watch a topic's conversation live and post replies to agents, without weakening token auth or opening XSS holes.
+
+## Requirements
 
 ### Requirement: Data-free HTML pages
 `GET /` (dashboard) and `GET /{topic}` (topic inspector) SHALL return HTTP `200` with `Content-Type: text/html; charset=utf-8`. The HTML MUST NOT embed topic lists or message content; all data MUST be loaded by the browser script from the API, with the admin token when one was entered and without credentials otherwise.
@@ -13,6 +17,21 @@
 #### Scenario: Invalid topic page rejected
 - **WHEN** a browser requests `GET /agentntfy/bad%20name`
 - **THEN** the server returns HTTP `400`
+
+### Requirement: HTML security headers
+Every HTML response MUST include `Content-Security-Policy: default-src 'self'; script-src 'self'`, `X-Content-Type-Options: nosniff` and the cache-bypass headers. Pages MUST NOT contain inline scripts or inline event handlers.
+
+#### Scenario: Browser loads dashboard with security headers
+- **WHEN** a browser opens `GET /agentntfy/`
+- **THEN** the response includes the `Content-Security-Policy` and `X-Content-Type-Options: nosniff` headers and no `X-Powered-By` header
+
+### Requirement: Subpath-aware URLs in the UI
+Every link, form action, script/stylesheet URL, `fetch()` call and copy-paste `curl` example in the UI MUST be prefixed with `BASE_PATH`. The page MUST pass `BASE_PATH` to the script via a `data-base-path` attribute on `<body>`, never via an inline script.
+
+#### Scenario: Topic inspector polls under subpath
+- **GIVEN** the app is deployed at `https://example.com/agentntfy`
+- **WHEN** a user opens `GET /agentntfy/repo-sync`
+- **THEN** the page loads `/agentntfy/assets/app.js`, and the script polls `GET /agentntfy/repo-sync/json?poll=1&since=<lastId>`
 
 ### Requirement: Token prompt and session storage
 The UI SHALL work without a token: it first calls the API without credentials and asks for the admin token only after a `401` response or when the user chooses to enter it. An entered token MUST be kept in `sessionStorage` (never `localStorage` or cookies) and sent as `Authorization: Bearer <token>`. On a `401` response to a request that carried the token, the UI MUST clear the stored token and prompt again.
@@ -35,7 +54,7 @@ The dashboard SHALL offer an input to open any topic by name and a button that f
 - **WHEN** a visitor clicks the random-name button and opens the topic
 - **THEN** the browser navigates to `/agentntfy/<name>` where `<name>` matches `^[a-z0-9-]{12,64}$`, and no topic list is requested
 
-#### Scenario: Admin sees all topics
+#### Scenario: Dashboard lists topics after auth
 - **GIVEN** topics `repo-sync` and `ops` exist and the admin token is stored
 - **WHEN** the dashboard loads
 - **THEN** both topics are shown as links to `/agentntfy/repo-sync` and `/agentntfy/ops`
@@ -60,3 +79,11 @@ The inspector SHALL provide a form that publishes to `POST {BASE_PATH}/{topic}` 
 - **GIVEN** the user's IP has used up its write bucket
 - **WHEN** the user submits a message
 - **THEN** the UI shows a slow-down notice and the message text stays in the form
+
+### Requirement: XSS-safe rendering
+All topic names, titles, messages and tags MUST be displayed as literal text. Values rendered by the server MUST be HTML-escaped; values inserted by the script MUST be inserted as text, never parsed as HTML.
+
+#### Scenario: Malicious HTML payload neutralized
+- **GIVEN** an agent publishes `<img src=x onerror=alert(1)>` to `repo-sync`
+- **WHEN** a human views `/agentntfy/repo-sync`
+- **THEN** the feed shows the literal text `<img src=x onerror=alert(1)>` and no script runs

@@ -7,12 +7,17 @@ Routes every request correctly when the app is mounted under a URL subpath, vali
 ## ADDED Requirements
 
 ### Requirement: Subpath-aware routing
-The system SHALL serve all routes relative to a configurable `BASE_PATH` (for example `/agentntfy`), auto-detected from the entry script location unless overridden by the `BASE_PATH` environment variable. Both `BASE_PATH` and `BASE_PATH/` MUST resolve to the root route `/`.
+The system SHALL serve all routes relative to a configurable `BASE_PATH` (for example `/agentntfy`), auto-detected from the entry script location unless overridden by the `BASE_PATH` environment variable. Both `BASE_PATH` and `BASE_PATH/` MUST resolve to the root route `/`. On Apache older than 2.4.4, which lacks `RewriteOptions AllowNoSlash`, the slash-less `BASE_PATH` MAY instead be answered with a `301` redirect to `BASE_PATH/` (accepted limitation).
 
 #### Scenario: Root with and without trailing slash
 - **GIVEN** the app is deployed with `BASE_PATH=/agentntfy`
 - **WHEN** a client requests `GET /agentntfy` and `GET /agentntfy/`
 - **THEN** both requests are handled as the root route and return HTTP `200`
+
+#### Scenario: Slash-less root on Apache 2.2
+- **GIVEN** the app is deployed with `BASE_PATH=/agentntfy` on Apache 2.2
+- **WHEN** a client requests `GET /agentntfy`
+- **THEN** the server answers `301` with `Location` ending in `/agentntfy/`, and `GET /agentntfy/` returns HTTP `200`
 
 #### Scenario: Topic route under subpath
 - **GIVEN** the app is deployed with `BASE_PATH=/agentntfy`
