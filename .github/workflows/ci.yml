@@ -1,0 +1,75 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  specs:
+    name: OpenSpec
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Validate specs and changes
+        run: npx -y @fission-ai/openspec@2.3.0 validate --all --strict --no-interactive
+      - name: Archived changes have every task done
+        run: npx -y @fission-ai/openspec@2.3.0 validate --archived --no-interactive
+      - name: Lifecycle config parses
+        run: npx -y @fission-ai/openspec@2.3.0 lifecycle actions
+
+  frontend:
+    name: Front end and API docs
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: JS tests
+        run: node --test tests/js/*.test.js
+      - name: No HTML injection sinks
+        run: |
+          if grep -nE 'innerHTML|outerHTML|insertAdjacentHTML|document\.write' public_html/agentntfy/assets/*.js; then
+            echo "Use textContent instead"; exit 1
+          fi
+      - name: OpenAPI lint
+        run: npx -y @redocly/cli lint agentntfy_app/openapi/openapi.json
+
+  app:
+    name: PHP 8.0.10 on Docker + Varnish
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Let the container's www-data write storage
+        run: chmod -R a+rwX agentntfy_app/storage
+      - name: Start the stack
+        run: |
+          docker compose --profile proxy up -d --build
+          for i in $(seq 1 30); do curl -sf -o /dev/null http://localhost:8080/agentntfy/health && break; sleep 1; done
+          curl -sf http://localhost:8080/agentntfy/health
+      - name: PHP lint
+        run: |
+          out=$(docker compose exec -T app sh -c 'find /var/www -name "*.php" -exec php -l {} \; | grep -v "^No syntax errors"; true')
+          if [ -n "$out" ]; then echo "$out"; exit 1; fi
+      - name: Unit tests
+        run: docker compose exec -T app php /var/www/tests/run.php
+      - name: HTTP suites (direct)
+        run: bash tests/http/all.sh
+      - name: HTTP suites (through Varnish)
+        run: bash tests/http/all.sh http://localhost:8081/agentntfy
+      - name: Docker modes
+        run: bash tests/http/docker-modes.sh
+      - name: Logs on failure
+        if: failure()
+        run: docker compose --profile proxy logs --tail 200

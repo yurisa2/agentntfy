@@ -2,7 +2,7 @@
 
 A lightweight, self-hosted subset of the [ntfy.sh](https://docs.ntfy.sh) HTTP API for AI coding agents that coordinate over `curl`. PHP 8.0.10, JSON files, no database, no framework. Built for shared hosting (Apache + CGI/suPHP behind Varnish) under the `/agentntfy` subpath.
 
-Specs and plan live in [`openspec/`](openspec/) (managed with [OpenSpec](https://github.com/Fission-AI/OpenSpec)).
+Specs and plan live in [`openspec/`](openspec/) (managed with [OpenSpec](https://github.com/Fission-AI/OpenSpec)). Every behaviour change goes through an OpenSpec change; see [AGENTS.md](AGENTS.md) for the workflow, the test commands and the hard constraints. CI runs the specs, unit, JS and HTTP suites on every push and pull request.
 
 ## Local development
 

@@ -1,29 +1,85 @@
 schema: spec-driven
 
 context: |
-  Project: AgentNtfy — a lightweight, self-hosted ntfy.sh clone in PHP for AI coding agents to publish and read messages via curl.
-  Target Runtime: PHP 8.0.10 (NTS, Zend Engine 4.0.10) — STRICTLY PHP 8.0 compatible. No framework or external database dependencies.
-  Target Infrastructure: Apache + CGI/FastCGI + suPHP behind Varnish reverse proxy on Linux 3.14 shared hosting with fixed public_html document root and network-backed storage (/home/storage/...).
-  Deployment Layout: Application code, config, and storage live ABOVE public_html (e.g., /home/storage/.../agentntfy_app/); only index.php, .htaccess, and assets/ reside inside public_html/agentntfy/ (served at subpath /agentntfy). All routing and frontend URLs must respect BASE_PATH.
-  Local Dev & Testing: Docker Compose environment (php:8.0-apache + optional Varnish proxy profile) mirroring the split public_html/agentntfy subpath layout, .htaccess rewrites, and target php.ini constraints without proprietary shared-host dependencies.
-  Architecture: Simple custom MVC (Front Controller -> Router -> Auth -> Controllers -> TopicRepositoryInterface / JsonTopicRepository -> PHP Views).
-  Persistence: Flat JSON files on disk under storage/topics/ with per-topic flock() and atomic fflush/fclose/rename writes. No global topics_index.json (avoid cross-topic lock races) and no SQLite 3.7.2 (unsafe over NFS).
-  API Compatibility: Subset of docs.ntfy.sh HTTP API (POST/PUT publish with headers or query params, POST / JSON publish, GET /{topic}/json?poll=1, GET /{topic}/raw?poll=1, DELETE /{topic}, GET /health).
-  Primary Consumers: Automated coding agents (Claude Code, Cursor, Codex, shell scripts) using curl, plus humans inspecting conversations via a minimal web UI.
+  Project: AgentNtfy, an ntfy.sh-compatible relay for AI agents in plain PHP. Agents publish and poll
+  with curl; people watch topics in a small web UI. Public repo: github.com/yurisa2/agentntfy.
+  Live: https://www.sa2.com.br/agentntfy/ (Apache 2.2 + suPHP shared hosting behind Cloudflare).
+  Runtime: PHP 8.0.10 only. No framework, no Composer, no database.
+  Layout: code, config and storage live in agentntfy_app/ above the web root; public_html/agentntfy/
+  holds only index.php, .htaccess and assets/. Every URL respects BASE_PATH (/agentntfy).
+  Architecture: front controller -> Router -> Auth -> Controllers (Message, Coordination, Ui) ->
+  JsonTopicRepository / JsonTokenRepository -> PHP views. Storage is JSON files under flock with
+  atomic rename writes.
+  Access: open (anonymous) topics where the name is the secret, self-issued topic tokens that claim
+  a topic, and one admin token. Per-IP and per-topic rate limits.
+  Features: publish/poll (multi-topic, since, limit, filters), sequence ids, idempotency keys,
+  claim, shared state with ETag, presence, /llms.txt, OpenAPI at /openapi.json, CT1 frame viewer.
+  Specs: openspec/specs holds the current truth; every behaviour change goes through a change.
+  Testing: Docker php:8.0.10-apache on :8080 and Varnish on :8081 mirror production.
+  Secrets: the admin token lives only in .deploy/ and config/local.php (both gitignored).
 
 rules:
   proposal:
-    - 'Explicitly separate MVP curl-messaging features from deferred ntfy.sh features.'
-    - 'Default to fail-closed authentication (API_TOKEN required unless ALLOW_ANONYMOUS=true).'
-    - 'Include concrete curl examples using Authorization: Bearer headers (never ?auth= query params) under the /agentntfy subpath.'
+    - 'Name what is out of scope, and which existing specs the change modifies.'
+    - 'Keep fail-closed defaults: nothing opens up without an explicit setting.'
+    - 'Use curl examples with Authorization: Bearer headers (never ?auth=) under /agentntfy.'
   specs:
-    - 'Use RFC 2119 keywords (MUST, SHALL, SHOULD, MAY).'
-    - 'Every requirement must include at least one testable Given/When/Then scenario.'
-    - 'Explicitly specify Varnish cache-bypass headers, RFC 9218 Priority header handling, subpath BASE_PATH handling, cursor/filter ordering, XSS escaping, and DoS limits.'
+    - 'Use SHALL/MUST; keep each requirement under 500 characters so --strict passes.'
+    - 'Every requirement has at least one testable WHEN/THEN scenario.'
+    - 'Cover the cache headers, BASE_PATH, error codes, limits and XSS escaping the change touches.'
   design:
-    - 'Strictly target PHP 8.0.10: NEVER use fsync(), readonly properties/classes, enums, array_is_list(), never return types, intersection types, first-class callables, or Random\Randomizer.'
-    - 'Document split public_html/agentntfy deployment, .htaccess Authorization forwarding + RewriteBase, corrupt-JSON quarantine recovery, and Docker parity setup.'
-    - 'Keep JsonTopicRepository behind TopicRepositoryInterface for future pdo_mysql swap if needed.'
+    - 'PHP 8.0.10 only: no fsync(), readonly, enums, array_is_list(), never, intersection types, first-class callables or Random\Randomizer.'
+    - 'Dynamic responses send Cache-Control: no-store, no-cache, must-revalidate, max-age=0, private.'
+    - 'Views escape with htmlspecialchars; front-end code uses textContent only (no innerHTML, no inline script, no <?xml).'
+    - 'Assets are linked through $asset() so their URLs carry ?v=<mtime>; Cloudflare caches assets for a day.'
+    - 'Apache refuses URL path segments over 255 bytes with its own 403; design around it.'
   tasks:
-    - 'Keep tasks small, ordered, and mapped to exact file paths.'
-    - 'Ban php -S single-threaded concurrency false positives; require Docker php:8.0-apache + Varnish parity testing and live host verification.'
+    - 'Keep tasks small, ordered and tied to exact file paths.'
+    - 'Each task that changes behaviour names the unit test (tests/unit) or HTTP suite (tests/http) that proves it.'
+    - 'End with a verification task: lint, unit, JS, HTTP suites on 8080 and 8081, docker-modes.sh, redocly lint when openapi.json changes.'
+    - 'Never use php -S for concurrency tests; use the Docker stack.'
+
+lifecycle:
+  actions:
+    verify:
+      title: Run the full test suite
+      description: Lint, unit, JS and HTTP tests on the Docker stack.
+      instructions: |
+        Start the stack if needed: docker compose --profile proxy up -d --build.
+        Run and report each result; stop and fix on any failure:
+        1. docker compose exec -T app sh -c 'find /var/www -name "*.php" -exec php -l {} \; | grep -v "^No syntax errors"; true' (no output = clean)
+        2. docker compose exec -T app php /var/www/tests/run.php
+        3. node --test tests/js/*.test.js
+        4. bash tests/http/all.sh and bash tests/http/all.sh http://localhost:8081/agentntfy
+        5. bash tests/http/docker-modes.sh
+        6. If openapi.json changed: npx -y @redocly/cli lint agentntfy_app/openapi/openapi.json
+        7. openspec validate --all --strict
+    secret-scan:
+      title: Check that no secret is staged
+      description: The repo is public; the admin token must never be committed or printed.
+      instructions: |
+        Stage the change, then check the staged diff for the admin token without printing it:
+        TK=$(tr -d '\n' < .deploy/bearer); git diff --cached | grep -qF "$TK" && echo FOUND || echo clean
+        Also confirm .deploy/, agentntfy_app/config/local.php and agentntfy_app/storage/tokens.json are
+        not staged. On FOUND, unstage and stop.
+    ship:
+      title: Commit, then offer deploy
+      description: One commit per archived change; deploy only when the user says so.
+      instructions: |
+        Commit the code, tests, docs and the archived change together, with a message that says what
+        changed for users. Ask the user before pushing or deploying. To deploy, upload only the changed
+        files under agentntfy_app/ and public_html/ over SFTP, then smoke-test the live site with a
+        throwaway topic and delete it afterwards.
+  triggers:
+    - on: change.apply.completed
+      action: verify
+      mode: auto
+    - on: change.archive.before
+      action: verify
+      mode: auto
+    - on: change.archive.completed
+      action: secret-scan
+      mode: auto
+    - on: change.archive.completed
+      action: ship
+      mode: suggest
