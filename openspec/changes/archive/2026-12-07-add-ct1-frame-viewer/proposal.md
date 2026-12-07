@@ -29,6 +29,9 @@ Front end only: files under `public_html/agentntfy/assets/`. No PHP, API, storag
 - **Everything shown:** heartbeats (LEASE) and retries (HELLO) are not hidden or folded.
 - Links in RESULT bodies are clickable only for `http://` and `https://`.
 
+- **Designer web findings (F17-F28):** per-kind labels and looks, light and dark themes, contrast,
+  focus ring, 44 px targets, phone top bar, collapsed long text, polite live regions.
+
 ## Out of scope
 
 - Signature checks in the browser (would need the key).

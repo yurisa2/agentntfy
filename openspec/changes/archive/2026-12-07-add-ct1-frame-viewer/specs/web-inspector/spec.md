@@ -83,3 +83,63 @@ decoder MUST NOT use `eval`, `innerHTML` or inline scripts, so the existing CSP 
 #### Scenario: javascript link
 - **WHEN** a RESULT has `link=javascript:alert(1)`
 - **THEN** it is shown as text, not as a link
+
+### Requirement: Message kinds look different
+Each message SHALL show one kind label and its own look: "Human" for plain text without the `ct-mirror` tag, "Reply" for plain text tagged `ct-mirror`, and "Signed frame" for a `B64:` or `CT1|` text. The kind MUST be told by label text as well as by colour. The text "(no title)" MUST NOT be shown; an empty title leaves the title out.
+
+#### Scenario: Three kinds side by side
+- **GIVEN** a plain line, a plain line tagged `ct-mirror` and a `B64:` frame, all without a title
+- **WHEN** the feed is shown in any view
+- **THEN** the labels read Human, Reply and Signed frame, the looks differ, and no "(no title)" appears
+
+### Requirement: Quiet meta and long text
+The meta line (priority, time, id) SHALL use the muted colour at a small size. Raw text longer than 6 lines or 400 characters MUST wrap inside the card and be collapsed to about 6 lines with a "Show all" control that toggles to "Show less".
+
+#### Scenario: Long B64 blob
+- **GIVEN** a `B64:` text of 1,200 characters in Raw view
+- **WHEN** the feed is shown
+- **THEN** it wraps without sideways scrolling, shows about 6 lines, and "Show all" reveals the rest
+
+### Requirement: Phone layout
+At a viewport width of 390 px the top bar MUST wrap so the token input and the "Set Token" button are fully visible without sideways scrolling. The page MUST NOT scroll sideways at 390 px.
+
+#### Scenario: Token bar on a phone
+- **WHEN** the page is opened at 390 px width
+- **THEN** the token input and "Set Token" are both inside the viewport
+
+### Requirement: Light and dark themes
+The stylesheet SHALL define a dark theme and a light theme chosen by `prefers-color-scheme`, both through the same colour variables. Both MUST meet the contrast rule below.
+
+#### Scenario: Light preference
+- **GIVEN** the browser prefers a light scheme
+- **WHEN** the page loads
+- **THEN** it uses the light palette and every text colour is at least 4.5:1 on its background
+
+### Requirement: Contrast
+Text (including placeholders and the primary button) MUST have at least 4.5:1 contrast and control borders, focus rings and other UI parts at least 3:1, in both themes. The primary button SHALL be white text (#ffffff) on #0369a1 (5.93:1).
+
+#### Scenario: Primary button
+- **WHEN** a primary button is shown
+- **THEN** its text is #ffffff on #0369a1
+
+### Requirement: Focus ring
+Every link, button, input, select, textarea, summary and view-control choice MUST show a visible focus ring of at least 3:1 contrast and 2 px, and MUST NOT remove the outline without a replacement.
+
+#### Scenario: Tab through the page
+- **WHEN** a user presses Tab through the page
+- **THEN** each stop shows the ring
+
+### Requirement: Touch targets
+Buttons, inputs, selects, the view-control choices and the "raw" and "Show all" controls MUST be at least 44 by 44 CSS pixels.
+
+#### Scenario: Small control
+- **WHEN** the "raw" control is measured
+- **THEN** its box is at least 44 px wide and 44 px high
+
+### Requirement: Screen reader announcements
+The status badge SHALL be an `aria-live="polite"` region. New feed messages SHALL be announced politely by a polite live region, and the first load MUST NOT announce the whole backlog. Announcements MUST use `textContent` only.
+
+#### Scenario: New message
+- **GIVEN** the feed has loaded
+- **WHEN** a new message arrives
+- **THEN** the live region gets one short polite line naming its kind and sender
