@@ -14,11 +14,30 @@ class UiController
 {
     private string $basePath;
     private string $viewsDir;
+    private ?string $assetsDir;
 
-    public function __construct(string $basePath, string $viewsDir)
+    /**
+     * $assetsDir is public_html/agentntfy/assets: asset URLs then carry ?v=<mtime>, so a
+     * deploy reaches browsers and Cloudflare at once despite their day-long cache.
+     */
+    public function __construct(string $basePath, string $viewsDir, ?string $assetsDir = null)
     {
         $this->basePath = rtrim($basePath, '/');
         $this->viewsDir = rtrim($viewsDir, '/');
+        $this->assetsDir = $assetsDir === null ? null : rtrim($assetsDir, '/');
+    }
+
+    /** URL of a file in assets/, versioned by its modification time when it can be read. */
+    private function assetUrl(string $name): string
+    {
+        $url = $this->basePath . '/assets/' . $name;
+        if ($this->assetsDir !== null) {
+            $mtime = @filemtime($this->assetsDir . '/' . $name);
+            if ($mtime !== false) {
+                $url .= '?v=' . $mtime;
+            }
+        }
+        return $url;
     }
 
     public function dashboard(Request $request): void
@@ -54,6 +73,9 @@ class UiController
             return htmlspecialchars((string) $val, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
         };
         $basePath = $this->basePath;
+        $asset = function (string $name): string {
+            return $this->assetUrl($name);
+        };
         extract($vars, EXTR_SKIP);
 
         ob_start();

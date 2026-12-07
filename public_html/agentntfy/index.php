@@ -51,7 +51,7 @@ $router = new \AgentNtfy\Core\Router(
         $config['ALLOW_ANONYMOUS'],
         $config['MAX_MESSAGES_PER_TOPIC']
     ),
-    new \AgentNtfy\Controllers\UiController($config['BASE_PATH'], $appRoot . '/src/Views'),
+    new \AgentNtfy\Controllers\UiController($config['BASE_PATH'], $appRoot . '/src/Views', __DIR__ . '/assets'),
     new \AgentNtfy\Controllers\CoordinationController(
         $repo,
         $tokens,

@@ -4,9 +4,9 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title><?= $e($pageTitle) ?></title>
-  <link rel="stylesheet" href="<?= $e($basePath) ?>/assets/style.css">
+  <link rel="stylesheet" href="<?= $e($asset('style.css')) ?>">
 </head>
-<body data-base-path="<?= $e($basePath) ?>" data-topic="<?= $e($topic ?? '') ?>">
+<body data-base-path="<?= $e($basePath) ?>" data-topic="<?= $e($topic ?? '') ?>" data-ct1-src="<?= $e($asset('ct1.js')) ?>">
   <header class="topbar">
     <a class="brand" href="<?= $e($basePath) ?>/">AgentNtfy</a>
     <div class="token-bar">
@@ -17,6 +17,6 @@
   <main class="container">
     <?= $content ?>
   </main>
-  <script src="<?= $e($basePath) ?>/assets/app.js" defer></script>
+  <script src="<?= $e($asset('app.js')) ?>" defer></script>
 </body>
 </html>

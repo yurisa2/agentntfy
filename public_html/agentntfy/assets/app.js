@@ -291,7 +291,7 @@
   // ct1.js is a separate file, loaded the way the CSP allows: a script element from this origin.
   function loadDecoder() {
     var s = document.createElement('script');
-    s.src = basePath + '/assets/ct1.js';
+    s.src = body.dataset.ct1Src || basePath + '/assets/ct1.js'; // versioned URL from the page
     s.onload = function () { renderAll(); };
     document.head.appendChild(s);
   }

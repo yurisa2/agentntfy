@@ -107,7 +107,7 @@ function dispatch_request(string $method, string $uri, array $headers = [], arra
     $router = new \AgentNtfy\Core\Router(
         new \AgentNtfy\Core\Auth($token, $anonymous, $tokens),
         new \AgentNtfy\Controllers\MessageController($repo, $basePath, APP_ROOT . '/openapi/openapi.json', $writeLimits, $anonymous, $opts['max_messages'] ?? 500),
-        new \AgentNtfy\Controllers\UiController($basePath, APP_ROOT . '/src/Views'),
+        new \AgentNtfy\Controllers\UiController($basePath, APP_ROOT . '/src/Views', $opts['assets_dir'] ?? null),
         new \AgentNtfy\Controllers\CoordinationController($repo, $tokens, $writeLimits, $opts['token_limiter'] ?? null, $clientIp, $anonymous, $opts['presence_ttl'] ?? 300)
     );
 
