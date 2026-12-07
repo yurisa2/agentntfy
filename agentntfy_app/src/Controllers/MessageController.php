@@ -15,10 +15,29 @@ use AgentNtfy\Repositories\TopicRepositoryInterface;
 class MessageController
 {
     private TopicRepositoryInterface $repo;
+    private string $basePath;
+    private string $openApiPath;
 
-    public function __construct(TopicRepositoryInterface $repo)
+    public function __construct(TopicRepositoryInterface $repo, string $basePath = '', string $openApiPath = '')
     {
         $this->repo = $repo;
+        $this->basePath = $basePath;
+        $this->openApiPath = $openApiPath;
+    }
+
+    /** GET /openapi.json: the static document with servers[0].url set to BASE_PATH (never Host). */
+    public function openApi(): void
+    {
+        $raw = $this->openApiPath !== '' ? @file_get_contents($this->openApiPath) : false;
+        $doc = is_string($raw) ? json_decode($raw, true) : null;
+        if (!is_array($doc)) {
+            error_log('AgentNtfy: OpenAPI document missing or invalid at ' . $this->openApiPath);
+            Response::error('internal_error', 500);
+            return;
+        }
+        $base = rtrim($this->basePath, '/');
+        $doc['servers'] = [['url' => $base === '' ? '/' : $base]];
+        Response::json($doc);
     }
 
     public function health(): void

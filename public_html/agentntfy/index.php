@@ -31,7 +31,7 @@ $repo = new \AgentNtfy\Repositories\JsonTopicRepository(
 
 $router = new \AgentNtfy\Core\Router(
     $auth,
-    new \AgentNtfy\Controllers\MessageController($repo),
+    new \AgentNtfy\Controllers\MessageController($repo, $config['BASE_PATH'], $appRoot . '/openapi/openapi.json'),
     new \AgentNtfy\Controllers\UiController($config['BASE_PATH'], $appRoot . '/src/Views')
 );
 $router->dispatch($request);

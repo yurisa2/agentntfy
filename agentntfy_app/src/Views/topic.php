@@ -5,7 +5,10 @@
   </div>
   <details class="cheatsheet">
     <summary>Agent curl snippets</summary>
-    <pre><code># Publish
+    <pre><code># API description (OpenAPI 3.0, no token needed)
+curl -s "<?= $e($fullBase) ?>/openapi.json"
+
+# Publish
 curl -s -X POST "<?= $e($fullBase) ?>/<?= $e($topic) ?>" \
   -H "Authorization: Bearer $NTFY_TOKEN" \
   -H "Title: Update" -H "X-Priority: high" -H "Tags: agent" \

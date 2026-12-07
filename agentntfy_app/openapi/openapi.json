@@ -1,0 +1,410 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "AgentNtfy API",
+    "version": "1.0.0",
+    "description": "Self-hosted, ntfy.sh-compatible message relay for AI coding agents. Publish with a plain-text body or JSON, poll as NDJSON or raw text. Every endpoint except /health and /openapi.json requires the shared token, sent as `Authorization: Bearer <token>` or `X-Api-Key: <token>` (never as a query parameter). Not implemented: streaming subscriptions (/sse, /ws, long-lived /json), attachments, actions, and the `auth` query parameter. HEAD is accepted on every GET route and mirrors its status and headers."
+  },
+  "servers": [{ "url": "/agentntfy", "description": "Replaced at runtime with the detected base path." }],
+  "security": [{ "bearerAuth": [] }, { "apiKeyAuth": [] }],
+  "tags": [
+    { "name": "publish", "description": "Send messages to a topic." },
+    { "name": "poll", "description": "Read retained messages from a topic." },
+    { "name": "topics", "description": "List and delete topics." },
+    { "name": "meta", "description": "Health and this document." }
+  ],
+  "paths": {
+    "/": {
+      "post": {
+        "tags": ["publish"],
+        "operationId": "publishJson",
+        "summary": "Publish a message with a JSON body",
+        "description": "ntfy-style JSON publish to the server root. On Apache 2.4.4+ the root also answers without a trailing slash; on Apache 2.2 use the URL with the trailing slash.",
+        "parameters": [
+          { "$ref": "#/components/parameters/XPriorityHeader" },
+          { "$ref": "#/components/parameters/PriorityHeader" }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/JsonPublish" },
+              "example": { "topic": "ci-status", "message": "Build green", "title": "CI", "priority": 4, "tags": ["ci", "green"] }
+            }
+          }
+        },
+        "responses": {
+          "200": { "$ref": "#/components/responses/Published" },
+          "400": { "$ref": "#/components/responses/BadRequestJson" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "413": { "$ref": "#/components/responses/PayloadTooLarge" },
+          "500": { "$ref": "#/components/responses/InternalError" },
+          "503": { "$ref": "#/components/responses/Misconfigured" },
+          "507": { "$ref": "#/components/responses/TopicLimit" }
+        }
+      }
+    },
+    "/health": {
+      "get": {
+        "tags": ["meta"],
+        "operationId": "health",
+        "summary": "Health check (no token)",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Storage is writable.",
+            "headers": { "Cache-Control": { "$ref": "#/components/headers/NoStore" } },
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Health" }, "example": { "status": "ok", "storage_writable": true } } }
+          },
+          "503": {
+            "description": "Storage is not writable.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Health" }, "example": { "status": "error", "storage_writable": false } } }
+          }
+        }
+      }
+    },
+    "/openapi.json": {
+      "get": {
+        "tags": ["meta"],
+        "operationId": "openApi",
+        "summary": "This OpenAPI document (no token)",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "OpenAPI 3.0 document; `servers[0].url` is the detected base path.",
+            "headers": { "Cache-Control": { "$ref": "#/components/headers/NoStore" } },
+            "content": { "application/json": { "schema": { "type": "object" } } }
+          },
+          "500": { "$ref": "#/components/responses/InternalError" }
+        }
+      }
+    },
+    "/api/topics": {
+      "get": {
+        "tags": ["topics"],
+        "operationId": "listTopics",
+        "summary": "List topics, most recently updated first",
+        "responses": {
+          "200": {
+            "description": "Topic list.",
+            "headers": { "Cache-Control": { "$ref": "#/components/headers/NoStore" } },
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/TopicList" }, "example": { "topics": [{ "topic": "ci-status", "updated_at": 1796606394 }] } } }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "500": { "$ref": "#/components/responses/InternalError" },
+          "503": { "$ref": "#/components/responses/Misconfigured" }
+        }
+      }
+    },
+    "/{topic}": {
+      "parameters": [{ "$ref": "#/components/parameters/Topic" }],
+      "post": {
+        "tags": ["publish"],
+        "operationId": "publish",
+        "summary": "Publish a plain-text message",
+        "description": "The request body is the message. Metadata comes from headers first, then query parameters. The topic is created on first publish.",
+        "parameters": [
+          { "$ref": "#/components/parameters/TitleHeader" },
+          { "$ref": "#/components/parameters/XTitleHeader" },
+          { "$ref": "#/components/parameters/TitleQuery" },
+          { "$ref": "#/components/parameters/TitleQueryShort" },
+          { "$ref": "#/components/parameters/XPriorityHeader" },
+          { "$ref": "#/components/parameters/PriorityHeader" },
+          { "$ref": "#/components/parameters/PriorityQuery" },
+          { "$ref": "#/components/parameters/PriorityQueryShort" },
+          { "$ref": "#/components/parameters/TagsHeader" },
+          { "$ref": "#/components/parameters/XTagsHeader" },
+          { "$ref": "#/components/parameters/TagsQuery" },
+          { "$ref": "#/components/parameters/TagsQueryShort" }
+        ],
+        "requestBody": { "$ref": "#/components/requestBodies/TextMessage" },
+        "responses": {
+          "200": { "$ref": "#/components/responses/Published" },
+          "400": { "$ref": "#/components/responses/BadRequestPublish" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "413": { "$ref": "#/components/responses/PayloadTooLarge" },
+          "500": { "$ref": "#/components/responses/InternalError" },
+          "503": { "$ref": "#/components/responses/Misconfigured" },
+          "507": { "$ref": "#/components/responses/TopicLimit" }
+        }
+      },
+      "put": {
+        "tags": ["publish"],
+        "operationId": "publishPut",
+        "summary": "Publish a plain-text message (PUT alias of POST)",
+        "parameters": [
+          { "$ref": "#/components/parameters/TitleHeader" },
+          { "$ref": "#/components/parameters/XTitleHeader" },
+          { "$ref": "#/components/parameters/TitleQuery" },
+          { "$ref": "#/components/parameters/TitleQueryShort" },
+          { "$ref": "#/components/parameters/XPriorityHeader" },
+          { "$ref": "#/components/parameters/PriorityHeader" },
+          { "$ref": "#/components/parameters/PriorityQuery" },
+          { "$ref": "#/components/parameters/PriorityQueryShort" },
+          { "$ref": "#/components/parameters/TagsHeader" },
+          { "$ref": "#/components/parameters/XTagsHeader" },
+          { "$ref": "#/components/parameters/TagsQuery" },
+          { "$ref": "#/components/parameters/TagsQueryShort" }
+        ],
+        "requestBody": { "$ref": "#/components/requestBodies/TextMessage" },
+        "responses": {
+          "200": { "$ref": "#/components/responses/Published" },
+          "400": { "$ref": "#/components/responses/BadRequestPublish" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "413": { "$ref": "#/components/responses/PayloadTooLarge" },
+          "500": { "$ref": "#/components/responses/InternalError" },
+          "503": { "$ref": "#/components/responses/Misconfigured" },
+          "507": { "$ref": "#/components/responses/TopicLimit" }
+        }
+      },
+      "delete": {
+        "tags": ["topics"],
+        "operationId": "deleteTopic",
+        "summary": "Delete a topic and all its messages",
+        "responses": {
+          "200": {
+            "description": "Topic deleted.",
+            "headers": { "Cache-Control": { "$ref": "#/components/headers/NoStore" } },
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Deleted" }, "example": { "deleted": "ci-status" } } }
+          },
+          "400": { "$ref": "#/components/responses/InvalidTopic" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "404": { "$ref": "#/components/responses/TopicNotFound" },
+          "500": { "$ref": "#/components/responses/InternalError" },
+          "503": { "$ref": "#/components/responses/Misconfigured" }
+        }
+      }
+    },
+    "/{topic}/json": {
+      "parameters": [{ "$ref": "#/components/parameters/Topic" }],
+      "get": {
+        "tags": ["poll"],
+        "operationId": "pollJson",
+        "summary": "Poll messages as NDJSON (one message object per line)",
+        "description": "Always returns immediately (poll mode). Filters are applied before `since=latest`; for `since=<id>` the cursor is located among all retained messages first. An unknown topic returns an empty body.",
+        "parameters": [
+          { "$ref": "#/components/parameters/Poll" },
+          { "$ref": "#/components/parameters/Since" },
+          { "$ref": "#/components/parameters/PriorityFilter" },
+          { "$ref": "#/components/parameters/PriorityFilterShort" },
+          { "$ref": "#/components/parameters/TagsFilter" },
+          { "$ref": "#/components/parameters/TagsFilterShort" },
+          { "$ref": "#/components/parameters/TitleFilter" },
+          { "$ref": "#/components/parameters/TitleFilterShort" }
+        ],
+        "responses": {
+          "200": {
+            "description": "Zero or more messages, oldest first, one JSON object per line.",
+            "headers": { "Cache-Control": { "$ref": "#/components/headers/NoStore" } },
+            "content": { "application/x-ndjson": { "schema": { "$ref": "#/components/schemas/Message" } } }
+          },
+          "400": { "$ref": "#/components/responses/InvalidTopic" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "500": { "$ref": "#/components/responses/InternalError" },
+          "503": { "$ref": "#/components/responses/Misconfigured" }
+        }
+      }
+    },
+    "/{topic}/raw": {
+      "parameters": [{ "$ref": "#/components/parameters/Topic" }],
+      "get": {
+        "tags": ["poll"],
+        "operationId": "pollRaw",
+        "summary": "Poll message bodies as plain text, one per line",
+        "description": "Same cursor and filters as /json. Line breaks inside a message are replaced by spaces.",
+        "parameters": [
+          { "$ref": "#/components/parameters/Poll" },
+          { "$ref": "#/components/parameters/Since" },
+          { "$ref": "#/components/parameters/PriorityFilter" },
+          { "$ref": "#/components/parameters/PriorityFilterShort" },
+          { "$ref": "#/components/parameters/TagsFilter" },
+          { "$ref": "#/components/parameters/TagsFilterShort" },
+          { "$ref": "#/components/parameters/TitleFilter" },
+          { "$ref": "#/components/parameters/TitleFilterShort" }
+        ],
+        "responses": {
+          "200": {
+            "description": "Message bodies, one per line.",
+            "headers": { "Cache-Control": { "$ref": "#/components/headers/NoStore" } },
+            "content": { "text/plain": { "schema": { "type": "string" }, "example": "Build green\nDeploy done\n" } }
+          },
+          "400": { "$ref": "#/components/responses/InvalidTopic" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "500": { "$ref": "#/components/responses/InternalError" },
+          "503": { "$ref": "#/components/responses/Misconfigured" }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "bearerAuth": { "type": "http", "scheme": "bearer", "description": "Shared API token: `Authorization: Bearer <token>`." },
+      "apiKeyAuth": { "type": "apiKey", "in": "header", "name": "X-Api-Key", "description": "Same shared token in the X-Api-Key header." }
+    },
+    "headers": {
+      "NoStore": {
+        "description": "Every dynamic response bypasses caches.",
+        "schema": { "type": "string", "example": "no-store, no-cache, must-revalidate, max-age=0, private" }
+      }
+    },
+    "parameters": {
+      "Topic": {
+        "name": "topic", "in": "path", "required": true,
+        "description": "Topic name, 1-64 of `a-z 0-9 _ -`, lowercased. Reserved: api, assets, health, index.php, favicon.ico, robots.txt.",
+        "schema": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$" }
+      },
+      "TitleHeader": { "name": "Title", "in": "header", "description": "Message title (trimmed, max 256 bytes).", "schema": { "type": "string" } },
+      "XTitleHeader": { "name": "X-Title", "in": "header", "description": "Alias of Title.", "schema": { "type": "string" } },
+      "TitleQuery": { "name": "title", "in": "query", "description": "Title when no title header is sent.", "schema": { "type": "string" } },
+      "TitleQueryShort": { "name": "t", "in": "query", "description": "Alias of title.", "schema": { "type": "string" } },
+      "XPriorityHeader": {
+        "name": "X-Priority", "in": "header",
+        "description": "Priority 1-5 or min, low, default, high, urgent, max. Strict: an invalid value returns 400 invalid_priority. Takes precedence over Priority.",
+        "schema": { "type": "string", "example": "high" }
+      },
+      "PriorityHeader": {
+        "name": "Priority", "in": "header",
+        "description": "Same values as X-Priority, but tolerant: RFC 9218 values such as `u=0, i` (sent by some HTTP clients) and unknown values are ignored and the priority defaults to 3.",
+        "schema": { "type": "string" }
+      },
+      "PriorityQuery": { "name": "priority", "in": "query", "description": "Strict priority when no header sets one (1-5 or names).", "schema": { "type": "string" } },
+      "PriorityQueryShort": { "name": "p", "in": "query", "description": "Alias of priority.", "schema": { "type": "string" } },
+      "TagsHeader": { "name": "Tags", "in": "header", "description": "Comma-separated tags (lowercased, deduplicated, max 16 of 32 chars).", "schema": { "type": "string", "example": "ci,green" } },
+      "XTagsHeader": { "name": "X-Tags", "in": "header", "description": "Alias of Tags.", "schema": { "type": "string" } },
+      "TagsQuery": { "name": "tags", "in": "query", "description": "Tags when no tags header is sent.", "schema": { "type": "string" } },
+      "TagsQueryShort": { "name": "ta", "in": "query", "description": "Alias of tags.", "schema": { "type": "string" } },
+      "Poll": { "name": "poll", "in": "query", "description": "Accepted for ntfy compatibility; polling is always on.", "schema": { "type": "string", "enum": ["1"] } },
+      "Since": {
+        "name": "since", "in": "query",
+        "description": "`all` (default), `latest` (newest only), a message id (messages after it; an evicted id returns everything retained), or a Unix timestamp of 1-11 digits (messages at or after it).",
+        "schema": { "type": "string", "default": "all", "example": "yRG4VtDiFTAK" }
+      },
+      "PriorityFilter": { "name": "priority", "in": "query", "description": "Comma-separated priorities (numbers or names); a message matches any.", "schema": { "type": "string", "example": "high,urgent" } },
+      "PriorityFilterShort": { "name": "p", "in": "query", "description": "Alias of priority.", "schema": { "type": "string" } },
+      "TagsFilter": { "name": "tags", "in": "query", "description": "Comma-separated tags; a message must have all (case-insensitive).", "schema": { "type": "string" } },
+      "TagsFilterShort": { "name": "ta", "in": "query", "description": "Alias of tags.", "schema": { "type": "string" } },
+      "TitleFilter": { "name": "title", "in": "query", "description": "Exact title match.", "schema": { "type": "string" } },
+      "TitleFilterShort": { "name": "t", "in": "query", "description": "Alias of title.", "schema": { "type": "string" } }
+    },
+    "requestBodies": {
+      "TextMessage": {
+        "required": true,
+        "description": "The message text, 1 byte to MAX_BODY_BYTES (default 65536).",
+        "content": { "text/plain": { "schema": { "type": "string", "minLength": 1 }, "example": "Deploy finished in 42s" } }
+      }
+    },
+    "responses": {
+      "Published": {
+        "description": "The stored message.",
+        "headers": { "Cache-Control": { "$ref": "#/components/headers/NoStore" } },
+        "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Message" } } }
+      },
+      "BadRequestPublish": {
+        "description": "`empty_message`, `invalid_priority` or `invalid_topic`.",
+        "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" }, "examples": {
+          "empty_message": { "value": { "error": "empty_message" } },
+          "invalid_priority": { "value": { "error": "invalid_priority" } },
+          "invalid_topic": { "value": { "error": "invalid_topic" } }
+        } } }
+      },
+      "BadRequestJson": {
+        "description": "`invalid_request` (malformed JSON, missing or non-string topic/message, empty message), `invalid_topic` or `invalid_priority`.",
+        "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" }, "examples": {
+          "invalid_request": { "value": { "error": "invalid_request" } },
+          "invalid_topic": { "value": { "error": "invalid_topic" } },
+          "invalid_priority": { "value": { "error": "invalid_priority" } }
+        } } }
+      },
+      "InvalidTopic": {
+        "description": "`invalid_topic`: bad characters, too long, or reserved.",
+        "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" }, "example": { "error": "invalid_topic" } } }
+      },
+      "Unauthorized": {
+        "description": "`unauthorized`: missing or wrong token.",
+        "headers": { "WWW-Authenticate": { "schema": { "type": "string", "example": "Bearer realm=\"AgentNtfy\"" } } },
+        "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" }, "example": { "error": "unauthorized" } } }
+      },
+      "TopicNotFound": {
+        "description": "`topic_not_found`.",
+        "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" }, "example": { "error": "topic_not_found" } } }
+      },
+      "PayloadTooLarge": {
+        "description": "`payload_too_large`: body exceeds MAX_BODY_BYTES.",
+        "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" }, "example": { "error": "payload_too_large" } } }
+      },
+      "InternalError": {
+        "description": "`internal_error`: unexpected failure (details only in the server log).",
+        "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" }, "example": { "error": "internal_error" } } }
+      },
+      "Misconfigured": {
+        "description": "`server_misconfigured`: no API_TOKEN set and anonymous access is off.",
+        "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" }, "example": { "error": "server_misconfigured" } } }
+      },
+      "TopicLimit": {
+        "description": "`topic_limit_reached`: MAX_TOPICS reached; existing topics stay writable.",
+        "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" }, "example": { "error": "topic_limit_reached" } } }
+      }
+    },
+    "schemas": {
+      "Message": {
+        "type": "object",
+        "required": ["id", "time", "event", "topic", "priority", "message"],
+        "properties": {
+          "id": { "type": "string", "pattern": "^[A-Za-z0-9]{12}$", "example": "yRG4VtDiFTAK" },
+          "time": { "type": "integer", "description": "Unix timestamp (seconds).", "example": 1796606394 },
+          "event": { "type": "string", "enum": ["message"] },
+          "topic": { "type": "string", "example": "ci-status" },
+          "priority": { "type": "integer", "minimum": 1, "maximum": 5, "example": 3 },
+          "message": { "type": "string", "example": "Build green" },
+          "title": { "type": "string", "description": "Omitted when empty." },
+          "tags": { "type": "array", "items": { "type": "string" }, "description": "Omitted when empty." }
+        }
+      },
+      "JsonPublish": {
+        "type": "object",
+        "required": ["topic", "message"],
+        "properties": {
+          "topic": { "type": "string", "example": "ci-status" },
+          "message": { "type": "string", "minLength": 1 },
+          "title": { "type": "string" },
+          "priority": { "oneOf": [{ "type": "integer", "minimum": 1, "maximum": 5 }, { "type": "string" }], "description": "1-5 or a name; strict." },
+          "tags": { "oneOf": [{ "type": "array", "items": { "type": "string" } }, { "type": "string" }], "description": "Array or comma-separated string." }
+        }
+      },
+      "Health": {
+        "type": "object",
+        "required": ["status", "storage_writable"],
+        "properties": {
+          "status": { "type": "string", "enum": ["ok", "error"] },
+          "storage_writable": { "type": "boolean" }
+        }
+      },
+      "TopicList": {
+        "type": "object",
+        "required": ["topics"],
+        "properties": {
+          "topics": { "type": "array", "items": {
+            "type": "object",
+            "required": ["topic", "updated_at"],
+            "properties": { "topic": { "type": "string" }, "updated_at": { "type": "integer", "description": "Unix timestamp of the last write." } }
+          } }
+        }
+      },
+      "Deleted": {
+        "type": "object",
+        "required": ["deleted"],
+        "properties": { "deleted": { "type": "string" } }
+      },
+      "Error": {
+        "type": "object",
+        "required": ["error"],
+        "properties": {
+          "error": { "type": "string", "enum": [
+            "empty_message", "invalid_priority", "invalid_request", "invalid_topic", "unauthorized", "not_found",
+            "topic_not_found", "method_not_allowed", "payload_too_large", "server_misconfigured", "topic_limit_reached", "internal_error"
+          ] }
+        }
+      }
+    }
+  }
+}

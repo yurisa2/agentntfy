@@ -30,12 +30,20 @@ class Router
 
     public function dispatch(Request $request): void
     {
-        $method = $request->method();
+        // HEAD mirrors GET: same handler, status and headers. Apache drops the
+        // body for HEAD requests, so no controller needs to know about it.
+        $method = $request->method() === 'HEAD' ? 'GET' : $request->method();
         $path = $request->path();
 
         // Unauthenticated health check
         if ($path === '/health' && $method === 'GET') {
             $this->messages->health();
+            return;
+        }
+
+        // Unauthenticated OpenAPI document
+        if ($path === '/openapi.json' && $method === 'GET') {
+            $this->messages->openApi();
             return;
         }
 

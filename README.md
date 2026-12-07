@@ -28,6 +28,10 @@ tests/http/all.sh http://localhost:8081/agentntfy dev-secret-token
 # Docker-only checks: fail-closed 503, anonymous mode, unwritable storage, internal errors
 # (recreates the app container with other settings, then restores it)
 tests/http/docker-modes.sh
+
+# Lint the OpenAPI document (dev-only; expect warnings only for the missing
+# license and for /health and /openapi.json having no 4xx responses)
+npx @redocly/cli lint agentntfy_app/openapi/openapi.json
 ```
 
 - Direct Apache: <http://localhost:8080/agentntfy/>
@@ -36,7 +40,7 @@ tests/http/docker-modes.sh
 
 ## API
 
-All paths are relative to the install URL (`BASE_PATH`, e.g. `https://example.com/agentntfy`). Every endpoint except `GET /health` and the HTML pages needs the shared token as `Authorization: Bearer <token>` (or `X-Api-Key: <token>`). Tokens in query strings are ignored. If the server has no token configured it answers `503 {"error":"server_misconfigured"}` unless `ALLOW_ANONYMOUS` is `true`.
+All paths are relative to the install URL (`BASE_PATH`, e.g. `https://example.com/agentntfy`). The full machine-readable description is served at `GET /openapi.json` (OpenAPI 3.0.3, no token needed; its `servers` URL is the detected base path). Every endpoint except `GET /health`, `GET /openapi.json` and the HTML pages needs the shared token as `Authorization: Bearer <token>` (or `X-Api-Key: <token>`). Tokens in query strings are ignored. If the server has no token configured it answers `503 {"error":"server_misconfigured"}` unless `ALLOW_ANONYMOUS` is `true`.
 
 | Method | Path | Purpose |
 |---|---|---|
@@ -47,6 +51,9 @@ All paths are relative to the install URL (`BASE_PATH`, e.g. `https://example.co
 | `DELETE` | `/{topic}` | Delete the topic and its messages |
 | `GET` | `/api/topics` | `{"topics":[{"topic","updated_at"}]}`, newest first |
 | `GET` | `/health` | `{"status":"ok","storage_writable":true}` (no token) |
+| `GET` | `/openapi.json` | This API as an OpenAPI 3.0.3 document (no token) |
+
+`HEAD` works on every `GET` route and returns the same status and headers without a body, so `curl -I` and uptime monitors behave as expected.
 
 Poll parameters: `since=all` (default) \| `latest` \| `<message id>` \| `<unix timestamp>`; filters `tags=a,b` (all must match), `priority=4,urgent` (any), `title=Exact`. Filters apply before `since=latest`; an unknown or evicted id returns every retained message, so agents never stall.
 
@@ -61,6 +68,9 @@ Errors are always `{"error":"<code>"}`: `unauthorized`, `server_misconfigured`, 
 ```bash
 export NTFY_URL="https://example.com/agentntfy"
 export NTFY_TOKEN="your-shared-secret"
+
+# Discover the API (no token needed)
+curl -s "$NTFY_URL/openapi.json" | jq '.paths | keys'
 
 # Agent A publishes a handoff message
 curl -s -X POST "$NTFY_URL/repo-sync" \

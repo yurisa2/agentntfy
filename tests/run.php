@@ -79,6 +79,49 @@ function rm_tree(string $dir): void
     rmdir($dir);
 }
 
+/**
+ * Dispatches one request through the real Router (fresh storage per call unless
+ * $storage is given) and returns ['status' => int, 'body' => string].
+ * Header values are not observable in the CLI SAPI; status and body are.
+ */
+function dispatch_request(string $method, string $uri, array $headers = [], array $opts = []): array
+{
+    $storage = $opts['storage'] ?? tmp_storage();
+    $basePath = $opts['base_path'] ?? '/agentntfy';
+    $token = $opts['token'] ?? 'unit-token';
+
+    $saved = $_SERVER;
+    $savedGet = $_GET;
+    $_SERVER['REQUEST_METHOD'] = $method;
+    $_SERVER['REQUEST_URI'] = $uri;
+    foreach ($headers as $name => $value) {
+        $_SERVER['HTTP_' . strtoupper(str_replace('-', '_', $name))] = $value;
+    }
+    parse_str((string) parse_url($uri, PHP_URL_QUERY), $_GET);
+
+    $repo = new \AgentNtfy\Repositories\JsonTopicRepository($storage, 100, 500);
+    $router = new \AgentNtfy\Core\Router(
+        new \AgentNtfy\Core\Auth($token, false),
+        new \AgentNtfy\Controllers\MessageController($repo, $basePath, APP_ROOT . '/openapi/openapi.json'),
+        new \AgentNtfy\Controllers\UiController($basePath, APP_ROOT . '/src/Views')
+    );
+
+    http_response_code(200);
+    ob_start();
+    try {
+        $router->dispatch(new \AgentNtfy\Core\Request($basePath, 65536));
+    } finally {
+        $body = (string) ob_get_clean();
+        $status = (int) http_response_code();
+        $_SERVER = $saved;
+        $_GET = $savedGet;
+        if (!isset($opts['storage'])) {
+            rm_tree($storage);
+        }
+    }
+    return ['status' => $status, 'body' => $body];
+}
+
 $filter = $argv[1] ?? '';
 $files = glob(__DIR__ . '/unit/*Test.php') ?: [];
 sort($files);

@@ -31,6 +31,7 @@ req POST "/$T" -d hi; expect_status 503 "publish fails closed"; expect_json . '{
 req POST "/$T" "${AUTH[@]}" -d hi; expect_status 503 "any token still fails closed"
 req GET "/$T/json?poll=1"; expect_status 503 "poll fails closed"
 req GET "/health"; expect_status 200 "health still public"
+req GET "/openapi.json"; expect_status 200 "OpenAPI document still public"
 
 echo "-- API_TOKEN empty, ALLOW_ANONYMOUS=true"
 recreate API_TOKEN= ALLOW_ANONYMOUS=true

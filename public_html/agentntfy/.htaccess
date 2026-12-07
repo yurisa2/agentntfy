@@ -6,8 +6,10 @@ Options -Indexes
 RewriteCond %{HTTP:Authorization} ^(.*)
 RewriteRule .* - [e=HTTP_AUTHORIZATION:%1]
 
-# Defense-in-depth: block dotfiles and sensitive extensions (2.4 and 2.2 syntax)
-<FilesMatch "(^\.|\.(json|lock|yaml|yml|env|log|bak)$)">
+# Defense-in-depth: block dotfiles and sensitive extensions (2.4 and 2.2 syntax).
+# openapi.json is exempt: no such file exists here, so the request falls through
+# to index.php, which serves the API description.
+<FilesMatch "^(\..*|(?!openapi\.json$).*\.(json|lock|yaml|yml|env|log|bak))$">
     <IfModule mod_authz_core.c>
         Require all denied
     </IfModule>
