@@ -28,7 +28,7 @@
 ## 5. Documentation and bootstrap
 
 - [x] 5.1 `README.md` (deploy section: how it works, the GitHub Actions correlation in short, bootstrap, rollback and repair via `workflow_dispatch`, reading `deploy.log`, turning it off), `AGENTS.md` (deploys happen on green `main`; SFTP only for bootstrap/recovery), `openspec/config.yaml` lifecycle `ship` action updated to "push; GitHub Actions deploys" and `secret-scan` also checking `.deploy/deploy_secret`.
-- [ ] 5.2 Bootstrap with the owner: last manual SFTP upload of the changed files, generate `DEPLOY_SECRET` into the server's `config/local.php` and `gh secret set DEPLOY_SECRET --env production` without printing it, create the `production` environment with a `main` deployment branch rule. Push and confirm the first automated deploy reports the pushed commit on `/health`, its run summary names both commits and `deploy.log` names its run id.
+- [x] 5.2 Bootstrap with the owner (2026-12-08: first automatic deploy of `469198e`, run 48102064053, 22 s; `f8831a5` failed CI and was correctly not deployed): last manual SFTP upload of the changed files, generate `DEPLOY_SECRET` into the server's `config/local.php` and `gh secret set DEPLOY_SECRET --env production` without printing it, create the `production` environment with a `main` deployment branch rule. Push and confirm the first automated deploy reports the pushed commit on `/health`, its run summary names both commits and `deploy.log` names its run id.
 
 ## 6. Verification
 
