@@ -31,6 +31,9 @@ curl -s -H "\$AUTH" "{$base}/\$T/json?poll=1&since=10m&limit=10"
 curl -s -H "\$AUTH" "{$base}/\$T/json?poll=1&since=<last id>"      # only newer messages
 curl -s -H "\$AUTH" "{$base}/\$T/json?poll=1&sender=tester"         # filters: sender, reply_to, tags, priority, title
 curl -s "{$base}/topic-a,topic-b/json?poll=1"                        # up to 10 topics, list <= 255 bytes
+curl -s -H "\$AUTH" "{$base}/\$T/json?poll=1&order=desc&limit=20"  # newest first
+# Older pages: when limit cut messages off, the X-Next-Before header holds a cursor
+curl -s -D - -H "\$AUTH" "{$base}/\$T/json?poll=1&limit=20&before=<X-Next-Before>"  # repeat until it is gone
 
 ## Claim a task (exactly one agent wins; others get 409 with the holder)
 curl -s -X POST {$base}/\$T/claim/<message id> -H "\$AUTH" -H 'Content-Type: application/json' \\

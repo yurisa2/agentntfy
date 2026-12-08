@@ -244,7 +244,10 @@ class MessageController
         Response::text($out);
     }
 
-    /** Messages for a poll, or null after sending 400 for a bad limit. */
+    /**
+     * Messages for a poll, or null after sending 400 for a bad limit, order or before.
+     * Sends X-Next-Before when limit left older matching messages out.
+     */
     private function poll(Request $request, array $topics): ?array
     {
         $limit = null;
@@ -256,7 +259,18 @@ class MessageController
                 return null;
             }
         }
-        return $this->repo->getMessagesForTopics($topics, $request->query('since') ?? 'all', $this->parseFilters($request), $limit);
+        $order = $request->query('order') ?? 'asc';
+        $before = $request->query('before');
+        if (($order !== 'asc' && $order !== 'desc')
+            || ($before !== null && preg_match('/^[A-Za-z0-9_-]{1,64}$/', $before) !== 1)) {
+            Response::error('invalid_parameter', 400);
+            return null;
+        }
+        $page = $this->repo->getMessagePage($topics, $request->query('since') ?? 'all', $this->parseFilters($request), $limit, $before, $order === 'desc');
+        if ($page['next_before'] !== null) {
+            header('X-Next-Before: ' . $page['next_before']);
+        }
+        return $page['messages'];
     }
 
     public function deleteTopic(string $topic): void

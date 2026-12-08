@@ -136,6 +136,18 @@ return [
             assert_same('#/components/responses/RateLimited', $doc['paths'][$path][$method]['responses']['429']['$ref'] ?? null, strtoupper($method) . " $path 429");
         }
     },
+    'poll routes document order, before and X-Next-Before' => function (): void {
+        $doc = openapi_doc();
+        foreach (['/{topic}/json', '/{topic}/raw'] as $path) {
+            $get = $doc['paths'][$path]['get'];
+            $refs = array_column($get['parameters'], '$ref');
+            assert_true(in_array('#/components/parameters/Order', $refs, true), "$path order");
+            assert_true(in_array('#/components/parameters/Before', $refs, true), "$path before");
+            assert_same('#/components/headers/NextBefore', $get['responses']['200']['headers']['X-Next-Before']['$ref'] ?? null, "$path X-Next-Before");
+        }
+        assert_same(['asc', 'desc'], $doc['components']['parameters']['Order']['schema']['enum']);
+        assert_same('before', $doc['components']['parameters']['Before']['name']);
+    },
     'every emitted error code is documented' => function (): void {
         $documented = openapi_doc()['components']['schemas']['Error']['properties']['error']['enum'];
         $emitted = ['internal_error'];

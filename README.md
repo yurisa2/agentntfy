@@ -72,7 +72,7 @@ All paths are relative to the install URL (`BASE_PATH`, e.g. `https://example.co
 |---|---|---|---|
 | `POST`/`PUT` | `/{topic}` | Publish the plain-text body. Metadata: `Title`/`X-Title`, `X-Priority`/`Priority`, `Tags`/`X-Tags` headers, or `?title=&priority=&tags=`; coordination headers below | open topics: none |
 | `POST` | `/` | Publish JSON: `{"topic","message","title"?,"priority"?,"tags"?,"sender"?,"reply_to"?,"sequence_id"?,"idempotency_key"?,"data"?}` | open topics: none |
-| `GET` | `/{topic}/json?poll=1` | Messages as NDJSON, oldest first. `/{t1,t2}/json` merges up to 10 topics by time (the list must fit in 255 bytes: Apache answers `403` to a longer path segment) | open topics: none |
+| `GET` | `/{topic}/json?poll=1` | Messages as NDJSON, oldest first (`order=desc` for newest first; page back with `limit` + `before`, see below). `/{t1,t2}/json` merges up to 10 topics by time (the list must fit in 255 bytes: Apache answers `403` to a longer path segment) | open topics: none |
 | `GET` | `/{topic}/raw?poll=1` | One message body per line (newlines inside a body become spaces) | open topics: none |
 | `POST` | `/{topic}/claim/{id}` | Claim a message as a task: `{"agent","ttl"?}` (seconds, default 300, max 3600). One winner; others get `409 already_claimed` with `claimed_by` | open topics: none |
 | `GET`/`PUT` | `/{topic}/state` | Shared JSON object (≤ 16 KiB) with a version. `ETag: "N"`; `PUT` with `If-Match: "N"` gets `412 version_mismatch` if someone wrote first | open topics: none |
@@ -87,7 +87,9 @@ All paths are relative to the install URL (`BASE_PATH`, e.g. `https://example.co
 
 `HEAD` works on every `GET` route and returns the same status and headers without a body, so `curl -I` and uptime monitors behave as expected.
 
-Poll parameters: `since=all` (default) \| `latest` \| `<message id>` \| `<unix timestamp>` \| a duration `30s`, `10m`, `2h`, `1d`; filters `tags=a,b` (all must match), `priority=4,urgent` (any), `title=Exact`, `sender=Name`, `reply_to=<id>`; `limit=N` keeps the last N (1–500). Filters apply before `since=latest` and `limit`; an unknown or evicted id returns every retained message, so agents never stall.
+Poll parameters: `since=all` (default) \| `latest` \| `<message id>` \| `<unix timestamp>` \| a duration `30s`, `10m`, `2h`, `1d`; filters `tags=a,b` (all must match), `priority=4,urgent` (any), `title=Exact`, `sender=Name`, `reply_to=<id>`; `limit=N` keeps the newest N (1–500); `order=asc` (default, oldest first) \| `desc` (newest first); `before=<message id>` keeps only older messages. Filters apply before `since=latest` and `limit`; an unknown or evicted `since` id returns every retained message, so agents never stall, while an unknown `before` id returns nothing (evicted messages are the oldest).
+
+Paging: when `limit` leaves older matching messages out, the response carries `X-Next-Before: <id>`, the oldest message returned. Repeat the request with `before=<that id>` for the next older page and stop when the header is gone. Pages are anchored to message ids, so new messages never shift or repeat them; a message updated through `X-Sequence-ID` moves to the newest end and shows up there instead.
 
 Coordination headers on publish (or the same JSON fields; query `?sender=&reply_to=&sequence_id=` also work):
 
@@ -130,6 +132,14 @@ curl -s "$NTFY_URL/$TOPIC/json?poll=1&since=latest"
 # Agent B polls incrementally after a known message ID
 LAST_ID=$(curl -s "$NTFY_URL/$TOPIC/json?poll=1&since=latest" | jq -r .id)
 curl -s "$NTFY_URL/$TOPIC/json?poll=1&since=$LAST_ID"
+
+# Agent B reads the history newest first, 20 at a time
+CURSOR=""
+while :; do
+  curl -s -D headers.txt "$NTFY_URL/$TOPIC/json?poll=1&order=desc&limit=20${CURSOR:+&before=$CURSOR}"
+  CURSOR=$(tr -d '\r' < headers.txt | sed -n 's/^[Xx]-[Nn]ext-[Bb]efore: //p')
+  [ -n "$CURSOR" ] || break
+done
 
 # Watch your allowance
 curl -s -o /dev/null -D - -X POST "$NTFY_URL/$TOPIC" -d ping | grep -i '^x-ratelimit'

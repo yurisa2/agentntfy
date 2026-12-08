@@ -517,7 +517,7 @@
         ],
         "operationId": "pollJson",
         "summary": "Poll messages as NDJSON (one message object per line)",
-        "description": "Always returns immediately (poll mode). Filters are applied before `since=latest`; for `since=<id>` the cursor is located among all retained messages first. An unknown topic returns an empty body.",
+        "description": "Always returns immediately (poll mode). Filters are applied before `since=latest`; for `since=<id>` and `before=<id>` the cursors are located among all retained messages first. Paging: request `limit=N`, then repeat with `before=<X-Next-Before>` until that header is absent. An unknown topic returns an empty body.",
         "parameters": [
           {
             "$ref": "#/components/parameters/Poll"
@@ -551,14 +551,23 @@
           },
           {
             "$ref": "#/components/parameters/Limit"
+          },
+          {
+            "$ref": "#/components/parameters/Order"
+          },
+          {
+            "$ref": "#/components/parameters/Before"
           }
         ],
         "responses": {
           "200": {
-            "description": "Zero or more messages, oldest first, one JSON object per line.",
+            "description": "Zero or more messages, one JSON object per line, oldest first (newest first with `order=desc`).",
             "headers": {
               "Cache-Control": {
                 "$ref": "#/components/headers/NoStore"
+              },
+              "X-Next-Before": {
+                "$ref": "#/components/headers/NextBefore"
               }
             },
             "content": {
@@ -633,14 +642,23 @@
           },
           {
             "$ref": "#/components/parameters/Limit"
+          },
+          {
+            "$ref": "#/components/parameters/Order"
+          },
+          {
+            "$ref": "#/components/parameters/Before"
           }
         ],
         "responses": {
           "200": {
-            "description": "Message bodies, one per line.",
+            "description": "Message bodies, one per line, oldest first (newest first with `order=desc`).",
             "headers": {
               "Cache-Control": {
                 "$ref": "#/components/headers/NoStore"
+              },
+              "X-Next-Before": {
+                "$ref": "#/components/headers/NextBefore"
               }
             },
             "content": {
@@ -1376,6 +1394,13 @@
           "type": "integer",
           "example": 1
         }
+      },
+      "NextBefore": {
+        "description": "Present only when `limit` left older matching messages out: the id of the oldest message in this page. Repeat the request with `before=<this id>` (same other parameters) for the next older page; stop when the header is absent. Pages are anchored to ids, so messages published meanwhile never shift them.",
+        "schema": {
+          "type": "string",
+          "example": "yRG4VtDiFTAK"
+        }
       }
     },
     "parameters": {
@@ -1572,7 +1597,7 @@
       "Limit": {
         "name": "limit",
         "in": "query",
-        "description": "Return only the last N matching messages (applied after since and filters). 1..MAX_MESSAGES_PER_TOPIC (default 500); other values are 400 invalid_parameter.",
+        "description": "Return only the newest N matching messages (after since, before and filters; whatever the order). When older matching messages were left out, the response carries `X-Next-Before`. 1..MAX_MESSAGES_PER_TOPIC (default 500); other values are 400 invalid_parameter.",
         "schema": {
           "type": "integer",
           "minimum": 1,
@@ -1697,6 +1722,29 @@
           "type": "string"
         },
         "example": "\"3\""
+      },
+      "Order": {
+        "name": "order",
+        "in": "query",
+        "description": "`asc` (default) returns messages oldest first; `desc` returns the same messages newest first. Any other value is 400 invalid_parameter.",
+        "schema": {
+          "type": "string",
+          "enum": [
+            "asc",
+            "desc"
+          ],
+          "default": "asc"
+        }
+      },
+      "Before": {
+        "name": "before",
+        "in": "query",
+        "description": "Only messages older than this message id, located among all retained messages of the listed topics before filters apply. Pass the `X-Next-Before` value of the previous page to walk back. An id no longer retained returns an empty page (nothing older is kept); a value that is not 1-64 characters of `A-Za-z0-9_-` is 400 invalid_parameter.",
+        "schema": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{1,64}$",
+          "example": "yRG4VtDiFTAK"
+        }
       }
     },
     "requestBodies": {
@@ -1969,7 +2017,7 @@
         }
       },
       "PollBadRequest": {
-        "description": "`invalid_topic`, `too_many_topics` (more than 10) or `invalid_parameter` (bad limit).",
+        "description": "`invalid_topic`, `too_many_topics` (more than 10) or `invalid_parameter` (bad `limit`, `order` or `before`).",
         "content": {
           "application/json": {
             "schema": {

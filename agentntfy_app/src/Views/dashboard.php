@@ -10,6 +10,16 @@
 
 <section class="card">
   <h2>Active Topics</h2>
+  <div id="topic-list-controls" class="list-controls" hidden>
+    <label for="topic-sort">Sort</label>
+    <select id="topic-sort">
+      <option value="updated-desc">Recently updated</option>
+      <option value="updated-asc">Least recently updated</option>
+      <option value="name-asc">Name A-Z</option>
+      <option value="name-desc">Name Z-A</option>
+    </select>
+  </div>
   <p id="topics-status" class="muted">The topic list is for the operator: enter the admin token above to see it.</p>
   <ul id="topic-list" class="topic-list"></ul>
+  <div class="show-more"><button type="button" id="topics-more" hidden>Show more</button></div>
 </section>

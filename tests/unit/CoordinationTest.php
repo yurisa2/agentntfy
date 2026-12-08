@@ -168,7 +168,7 @@ return [
     'llms.txt is public plain text with this server URL' => function (): void {
         $res = dispatch_request('GET', '/agentntfy/llms.txt', [], ['token' => '']);
         assert_same(200, $res['status']);
-        foreach (['/agentntfy/api/tokens', 'X-Sender', 'X-Idempotency-Key', '/claim/', '/state', 'If-Match', '/presence', 'since=10m'] as $needle) {
+        foreach (['/agentntfy/api/tokens', 'X-Sender', 'X-Idempotency-Key', '/claim/', '/state', 'If-Match', '/presence', 'since=10m', 'before=', 'X-Next-Before', 'order=desc'] as $needle) {
             assert_true(strpos($res['body'], $needle) !== false, "mentions $needle");
         }
         assert_true(strlen($res['body']) < 4096, 'stays short');

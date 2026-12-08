@@ -41,6 +41,16 @@ interface TopicRepositoryInterface
     public function getMessagesForTopics(array $topics, string $since = 'all', array $filters = [], ?int $limit = null): array;
 
     /**
+     * One page of a poll: the getMessagesForTopics() window, cut before message id $before
+     * (not retained = empty page), newest first when $newestFirst. 'next_before' is the id of
+     * the oldest message returned when $limit left older matching messages out, else null.
+     *
+     * @param array<int, string> $topics
+     * @return array{messages: array<int, array<string, mixed>>, next_before: ?string}
+     */
+    public function getMessagePage(array $topics, string $since, array $filters, ?int $limit, ?string $before, bool $newestFirst): array;
+
+    /**
      * Claims message $id for $agent for $ttl seconds.
      * Returns ['status' => 'ok', 'message' => record] | ['status' => 'conflict', 'claimed_by', 'claim_expires_at']
      * | ['status' => 'message_not_found'].

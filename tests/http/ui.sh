@@ -38,9 +38,19 @@ req GET "/assets/app.js"
 expect_status 200 "app.js served"
 expect_body_lacks "innerHTML" "app.js never uses innerHTML"
 expect_body_lacks "insertAdjacentHTML" "app.js never inserts HTML"
+for needle in "'limit=' + PAGE_SIZE" "'&before='" "X-Next-Before" "agentntfy_feed_order" "Load older" "Newest first" "agentntfy_topic_sort" "Show more"; do
+  printf '%s' "$BODY" | grep -qF "$needle" && pass "app.js has $needle" || die "app.js lacks $needle"
+done
 for field in sender reply_to claimed_by claim_expires_at; do
   printf '%s' "$BODY" | grep -q "msg.$field" && pass "app.js renders $field" || die "app.js lacks $field"
 done
+
+req GET "/"
+printf '%s' "$BODY" | grep -q '<label for="topic-sort">Sort</label>' && pass "dashboard sort control is labelled" || die "dashboard sort label"
+for opt in updated-desc updated-asc name-asc name-desc; do
+  printf '%s' "$BODY" | grep -q "<option value=\"$opt\">" && pass "sort option $opt" || die "sort option $opt"
+done
+printf '%s' "$BODY" | grep -q 'id="topics-more" hidden' && pass "Show more hidden until needed" || die "Show more button"
 
 req GET "/bad%20name"; expect_status 400 "invalid topic page rejected"
 req GET "/%3Cscript%3E"; expect_status 400 "markup in topic path rejected"

@@ -257,6 +257,17 @@ class JsonTopicRepository implements TopicRepositoryInterface
      */
     public function getMessagesForTopics(array $topics, string $since = 'all', array $filters = [], ?int $limit = null): array
     {
+        return $this->getMessagePage($topics, $since, $filters, $limit, null, false)['messages'];
+    }
+
+    /**
+     * A page of a poll. Both id cursors (`since`, `before`) are located in the full
+     * merged list first, so neither hides the other; then time `since`, filters,
+     * 'latest', `limit` (newest N; next_before = oldest returned when it cut older
+     * matches) and finally the order.
+     */
+    public function getMessagePage(array $topics, string $since, array $filters, ?int $limit, ?string $before, bool $newestFirst): array
+    {
         // Merge by time; equal times keep each topic's storage (publish) order, and
         // ties across topics follow the order the topics were listed in.
         $keyed = [];
@@ -272,24 +283,32 @@ class JsonTopicRepository implements TopicRepositoryInterface
         }
         $messages = array_column($keyed, 3);
 
+        // Window [from, to) in the full list, from the id cursors.
+        $from = 0;
+        $to = count($messages);
+        if ($before !== null) {
+            $at = self::indexOfId($messages, $before);
+            // Not retained = evicted, and eviction drops the oldest: nothing older is left.
+            $to = $at ?? 0;
+        }
         $since = trim($since);
+        $minTime = null;
         if ($since !== '' && $since !== 'all' && $since !== 'latest') {
             if (preg_match('/^\d{1,11}$/', $since) === 1) {
-                $messages = self::filterFromTime($messages, (int) $since);
+                $minTime = (int) $since;
             } else {
-                $found = false;
-                foreach ($messages as $idx => $msg) {
-                    if ((string) ($msg['id'] ?? '') === $since) {
-                        $messages = array_slice($messages, $idx + 1);
-                        $found = true;
-                        break;
-                    }
-                }
-                if (!$found && preg_match('/^([0-9]{1,9})([smhd])$/', $since, $m) === 1) {
-                    $messages = self::filterFromTime($messages, $this->now() - (int) $m[1] * self::DURATION_SECONDS[$m[2]]);
+                $at = self::indexOfId($messages, $since);
+                if ($at !== null) {
+                    $from = $at + 1;
+                } elseif (preg_match('/^([0-9]{1,9})([smhd])$/', $since, $m) === 1) {
+                    $minTime = $this->now() - (int) $m[1] * self::DURATION_SECONDS[$m[2]];
                 }
                 // Unknown (e.g. evicted) id: keep the whole retained window so agents never stall.
             }
+        }
+        $messages = $to > $from ? array_slice($messages, $from, $to - $from) : [];
+        if ($minTime !== null) {
+            $messages = self::filterFromTime($messages, $minTime);
         }
 
         $messages = $this->applyFilters($messages, $filters);
@@ -297,10 +316,27 @@ class JsonTopicRepository implements TopicRepositoryInterface
         if ($since === 'latest') {
             $messages = $messages === [] ? [] : [end($messages)];
         }
+        $nextBefore = null;
         if ($limit !== null && $limit > 0 && count($messages) > $limit) {
             $messages = array_slice($messages, -$limit);
+            $nextBefore = (string) ($messages[0]['id'] ?? '');
         }
-        return array_values($messages);
+        $messages = array_values($messages);
+        if ($newestFirst) {
+            $messages = array_reverse($messages);
+        }
+        return ['messages' => $messages, 'next_before' => $nextBefore];
+    }
+
+    /** @param array<int, array<string, mixed>> $messages */
+    private static function indexOfId(array $messages, string $id): ?int
+    {
+        foreach ($messages as $idx => $msg) {
+            if ((string) ($msg['id'] ?? '') === $id) {
+                return $idx;
+            }
+        }
+        return null;
     }
 
     public function claim(string $topic, string $id, string $agent, int $ttl): array

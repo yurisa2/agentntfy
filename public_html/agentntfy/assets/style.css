@@ -277,3 +277,13 @@ button:hover { background: var(--primary-hover); }
   .token-bar { justify-content: stretch; }
   .token-bar input { flex-basis: 100%; }
 }
+
+/* Paging: "Load older" at the oldest end of the feed, "Show more" under the topic list */
+.load-older { display: flex; justify-content: center; margin: 0.75rem 0; }
+.load-older button[aria-disabled="true"] { opacity: 0.6; cursor: progress; }
+.feed:focus { outline: none; }
+.list-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin-bottom: 0.75rem; }
+.list-controls select { min-height: 44px; }
+.show-more { display: flex; justify-content: center; margin-top: 0.75rem; }
+
+[hidden] { display: none !important; }

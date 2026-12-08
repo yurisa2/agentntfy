@@ -137,15 +137,103 @@
     });
   }
 
+  // ---- Dashboard topic list: sorted and shown 25 at a time, in the browser ----
+  var TOPICS_PAGE = 25;
+  var TOPIC_SORT_KEY = 'agentntfy_topic_sort';
+  var TOPIC_SORTS = ['updated-desc', 'updated-asc', 'name-asc', 'name-desc'];
+  var allTopics = [];
+  var topicsShown = TOPICS_PAGE;
+  var topicSort = (function () {
+    try {
+      var v = window.localStorage.getItem(TOPIC_SORT_KEY);
+      return TOPIC_SORTS.indexOf(v) >= 0 ? v : 'updated-desc';
+    } catch (e) {
+      return 'updated-desc';
+    }
+  })();
+
+  function sortedTopics() {
+    var list = allTopics.slice();
+    var byName = function (a, b) {
+      return String(a.topic) < String(b.topic) ? -1 : String(a.topic) > String(b.topic) ? 1 : 0;
+    };
+    var byTime = function (a, b) {
+      return ((a.updated_at || 0) - (b.updated_at || 0)) || byName(a, b);
+    };
+    list.sort(topicSort.indexOf('name') === 0 ? byName : byTime);
+    if (/-desc$/.test(topicSort)) {
+      list.reverse();
+    }
+    return list;
+  }
+
+  function drawTopics() {
+    var list = document.getElementById('topic-list');
+    var more = document.getElementById('topics-more');
+    var controls = document.getElementById('topic-list-controls');
+    if (!list) {
+      return;
+    }
+    while (list.firstChild) {
+      list.removeChild(list.firstChild);
+    }
+    if (controls) {
+      controls.hidden = allTopics.length === 0;
+    }
+    sortedTopics().slice(0, topicsShown).forEach(function (t) {
+      var li = document.createElement('li');
+      var a = document.createElement('a');
+      a.href = basePath + '/' + encodeURIComponent(String(t.topic));
+      a.textContent = String(t.topic);
+      li.appendChild(a);
+      var ts = document.createElement('span');
+      ts.className = 'muted ts';
+      ts.textContent = t.updated_at ? new Date(t.updated_at * 1000).toLocaleString() : '';
+      li.appendChild(ts);
+      list.appendChild(li);
+    });
+    if (more) {
+      var left = allTopics.length - topicsShown;
+      more.hidden = left <= 0;
+      more.textContent = 'Show more (' + Math.max(0, left) + ' left)';
+    }
+  }
+
+  var topicSortEl = document.getElementById('topic-sort');
+  if (topicSortEl) {
+    topicSortEl.value = topicSort;
+    topicSortEl.addEventListener('change', function () {
+      topicSort = TOPIC_SORTS.indexOf(topicSortEl.value) >= 0 ? topicSortEl.value : 'updated-desc';
+      try {
+        window.localStorage.setItem(TOPIC_SORT_KEY, topicSort);
+      } catch (e) {
+        // storage blocked: the choice just is not remembered
+      }
+      drawTopics();
+    });
+  }
+  var topicsMoreEl = document.getElementById('topics-more');
+  if (topicsMoreEl) {
+    topicsMoreEl.addEventListener('click', function () {
+      // Focus the first newly shown link so keyboard users continue where the list grew.
+      var firstNew = topicsShown;
+      topicsShown += TOPICS_PAGE;
+      drawTopics();
+      var links = document.querySelectorAll('#topic-list a');
+      if (links[firstNew]) {
+        links[firstNew].focus();
+      }
+    });
+  }
+
   function loadTopics() {
     var list = document.getElementById('topic-list');
     if (!list) {
       return;
     }
     function clearList() {
-      while (list.firstChild) {
-        list.removeChild(list.firstChild);
-      }
+      allTopics = [];
+      drawTopics();
     }
     if (!getToken()) {
       clearList();
@@ -171,22 +259,11 @@
         if (!data || !Array.isArray(data.topics)) {
           return;
         }
-        clearList();
-        setText('topics-status', data.topics.length === 0
+        allTopics = data.topics;
+        setText('topics-status', allTopics.length === 0
           ? 'No topics yet. Publish a message via curl or open a topic above.'
-          : '');
-        data.topics.forEach(function (t) {
-          var li = document.createElement('li');
-          var a = document.createElement('a');
-          a.href = basePath + '/' + encodeURIComponent(String(t.topic));
-          a.textContent = String(t.topic);
-          li.appendChild(a);
-          var ts = document.createElement('span');
-          ts.className = 'muted ts';
-          ts.textContent = t.updated_at ? new Date(t.updated_at * 1000).toLocaleString() : '';
-          li.appendChild(ts);
-          list.appendChild(li);
-        });
+          : allTopics.length + ' topic' + (allTopics.length === 1 ? '' : 's'));
+        drawTopics();
       })
       .catch(function () {
         setText('topics-status', 'Offline');
@@ -217,6 +294,16 @@
   var showRawIds = Object.create(null);   // per-message "raw" control open
   var expandedIds = Object.create(null);  // "Show all" open
   var dirty = false;
+  var PAGE_SIZE = 50;
+  var ORDER_KEY = 'agentntfy_feed_order';
+  var ORDERS = ['asc', 'desc'];
+  var ORDER_LABELS = { asc: 'Oldest first', desc: 'Newest first' };
+  var order = readOrder();
+  var orderButtons = {};
+  var olderCursor = null;     // X-Next-Before of the last page fetch: older messages exist
+  var loadingOlder = false;
+  var olderWrap = null;
+  var olderBtn = null;
   var announceReady = false;  // false until the first poll finished: no backlog announcement
   var view = readView();
   var viewButtons = {};
@@ -508,9 +595,12 @@
     while (feed.firstChild) {
       feed.removeChild(feed.firstChild);
     }
-    messages.forEach(function (m) {
+    // messages stay chronological (CT1 context above reads them in order); only the drawing flips.
+    var shown = order === 'desc' ? messages.slice().reverse() : messages;
+    shown.forEach(function (m) {
       feed.appendChild(buildArticle(m, ctx));
     });
+    placeOlderButton();
     if (keep && feed.children[keep[0]]) {
       var again = feed.children[keep[0]].querySelectorAll('button')[keep[1]];
       if (again) {
@@ -541,6 +631,161 @@
     dirty = true;
   }
 
+  function readOrder() {
+    try {
+      var o = window.localStorage.getItem(ORDER_KEY);
+      return ORDERS.indexOf(o) >= 0 ? o : 'asc';
+    } catch (e) {
+      return 'asc';
+    }
+  }
+
+  function setOrder(o) {
+    order = o;
+    try {
+      window.localStorage.setItem(ORDER_KEY, o);
+    } catch (e) {
+      // storage blocked: the choice just is not remembered
+    }
+    ORDERS.forEach(function (name) {
+      var on = name === o;
+      orderButtons[name].setAttribute('aria-checked', on ? 'true' : 'false');
+      orderButtons[name].tabIndex = on ? 0 : -1;
+    });
+    renderAll();
+  }
+
+  function buildOrderControl() {
+    var viewWrap = feed && feed.parentNode ? feed.parentNode.querySelector('.view-control') : null;
+    if (!viewWrap) {
+      return;
+    }
+    var label = document.createElement('span');
+    label.className = 'muted';
+    label.id = 'order-control-label';
+    label.textContent = 'Order';
+    var group = document.createElement('div');
+    group.setAttribute('role', 'radiogroup');
+    group.setAttribute('aria-labelledby', 'order-control-label');
+    ORDERS.forEach(function (name, i) {
+      var b = document.createElement('button');
+      b.type = 'button';
+      b.setAttribute('role', 'radio');
+      b.textContent = ORDER_LABELS[name];
+      b.addEventListener('click', function () { setOrder(name); });
+      b.addEventListener('keydown', function (e) {
+        var step = e.key === 'ArrowRight' || e.key === 'ArrowDown' ? 1
+          : e.key === 'ArrowLeft' || e.key === 'ArrowUp' ? -1 : 0;
+        if (step) {
+          e.preventDefault();
+          var next = ORDERS[(i + step + ORDERS.length) % ORDERS.length];
+          setOrder(next);
+          orderButtons[next].focus();
+        }
+      });
+      orderButtons[name] = b;
+      group.appendChild(b);
+    });
+    viewWrap.appendChild(label);
+    viewWrap.appendChild(group);
+    setOrder(order);
+  }
+
+  // "Load older" lives next to the feed, at its oldest end: above it oldest-first, below it newest-first.
+  function placeOlderButton() {
+    if (!feed || !feed.parentNode) {
+      return;
+    }
+    if (!olderWrap) {
+      olderWrap = document.createElement('div');
+      olderWrap.className = 'load-older';
+      olderBtn = button('Load older', loadOlder);
+      olderWrap.appendChild(olderBtn);
+    }
+    var hadFocus = document.activeElement === olderBtn;
+    if (!olderCursor) {
+      if (olderWrap.parentNode) {
+        olderWrap.parentNode.removeChild(olderWrap);
+      }
+      return;
+    }
+    if (order === 'desc') {
+      feed.parentNode.insertBefore(olderWrap, feed.nextSibling);
+    } else {
+      feed.parentNode.insertBefore(olderWrap, feed);
+    }
+    if (hadFocus) {
+      olderBtn.focus();
+    }
+  }
+
+  function loadOlder() {
+    if (!olderCursor || loadingOlder) {
+      return;
+    }
+    loadingOlder = true;
+    // Not `disabled`: a disabled button drops keyboard focus, and focus must stay here.
+    var keepFocus = document.activeElement === olderBtn;
+    olderBtn.setAttribute('aria-disabled', 'true');
+    olderBtn.textContent = 'Loading…';
+    var url = basePath + '/' + encodeURIComponent(topic) + '/json?poll=1&limit=' + PAGE_SIZE +
+      '&before=' + encodeURIComponent(olderCursor);
+    fetch(url, { headers: authHeaders(), cache: 'no-store' })
+      .then(function (res) {
+        if (res.status === 401) {
+          handleUnauthorized();
+          return null;
+        }
+        if (!res.ok) {
+          setText('poll-status', 'Error ' + res.status);
+          return null;
+        }
+        olderCursor = res.headers.get('X-Next-Before');
+        return res.text();
+      })
+      .then(function (text) {
+        if (text === null) {
+          return;
+        }
+        var older = [];
+        (text || '').split('\n').forEach(function (line) {
+          line = line.trim();
+          if (!line) {
+            return;
+          }
+          try {
+            var msg = JSON.parse(line);
+            if (msg && msg.id && indexById[msg.id] === undefined) {
+              older.push(msg);
+            }
+          } catch (err) {
+            // skip malformed line
+          }
+        });
+        messages = older.concat(messages);
+        indexById = Object.create(null);
+        messages.forEach(function (m, i) { indexById[m.id] = i; });
+        live.textContent = 'Loaded ' + older.length + ' older message' + (older.length === 1 ? '' : 's') +
+          (olderCursor ? '' : '; this is the start of the topic');
+        renderAll();
+        if (keepFocus && olderCursor) {
+          olderBtn.focus();
+        } else if (keepFocus) {
+          // The button is gone: keep keyboard users in the feed.
+          feed.tabIndex = -1;
+          feed.focus();
+        }
+      })
+      .catch(function () {
+        setText('poll-status', 'Offline');
+      })
+      .then(function () {
+        loadingOlder = false;
+        olderBtn.removeAttribute('aria-disabled');
+        olderBtn.textContent = 'Load older';
+      });
+  }
+
   function pollMessages() {
     if (needToken && !getToken()) {
       return; // wait for the user to enter a token after a 401
@@ -549,9 +794,16 @@
       return;
     }
     polling = true;
-    var url = basePath + '/' + encodeURIComponent(topic) + '/json?poll=1&since=' + encodeURIComponent(lastId);
+    // Until the first message is seen, ask for the newest page; then only for newer messages.
+    var firstPage = lastId === 'all';
+    var url = basePath + '/' + encodeURIComponent(topic) + '/json?poll=1&' +
+      (firstPage ? 'limit=' + PAGE_SIZE : 'since=' + encodeURIComponent(lastId));
     fetch(url, { headers: authHeaders(), cache: 'no-store' })
       .then(function (res) {
+        if (firstPage && res.ok) {
+          olderCursor = res.headers.get('X-Next-Before');
+          dirty = true;
+        }
         if (res.status === 401) {
           handleUnauthorized();
           return '';
@@ -650,6 +902,7 @@
   }
 
   buildViewControl();
+  buildOrderControl();
   loadDecoder();
   pollMessages();
   setInterval(pollMessages, POLL_MS);
