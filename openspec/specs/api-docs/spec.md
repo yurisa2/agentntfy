@@ -40,7 +40,7 @@ The document SHALL describe every route the router implements (listed in the sce
 
 #### Scenario: Every API route present
 - **WHEN** a client fetches `GET /agentntfy/openapi.json`
-- **THEN** `paths` documents `POST /`, `GET /health`, `GET /openapi.json`, `GET /llms.txt`, `GET /api/topics`, `POST /api/tokens`, `DELETE /api/tokens/{id}`, `POST`/`PUT`/`DELETE /{topic}`, `GET /{topic}/json`, `GET /{topic}/raw`, `POST /{topic}/claim/{id}`, `GET`/`PUT /{topic}/state` and `GET`/`PUT /{topic}/presence`
+- **THEN** `paths` documents `POST /`, `GET /health`, `GET /openapi.json`, `GET /llms.txt`, `GET /api/topics`, `POST /api/tokens`, `DELETE /api/tokens/{id}`, `POST /api/deploy`, `POST`/`PUT`/`DELETE /{topic}`, `GET /{topic}/json`, `GET /{topic}/raw`, `POST /{topic}/claim/{id}`, `GET`/`PUT /{topic}/state` and `GET`/`PUT /{topic}/presence`
 
 #### Scenario: Headers and poll parameters documented
 - **WHEN** a client fetches `GET /agentntfy/openapi.json`
@@ -49,6 +49,10 @@ The document SHALL describe every route the router implements (listed in the sce
 #### Scenario: Paging documented on both poll routes
 - **WHEN** a client fetches `GET /agentntfy/openapi.json`
 - **THEN** `GET /{topic}/json` and `GET /{topic}/raw` list the `order` (`asc`, `desc`) and `before` parameters and an `X-Next-Before` header on their `200` response
+
+#### Scenario: Deploy endpoint documented with its signature
+- **WHEN** a client fetches `GET /agentntfy/openapi.json`
+- **THEN** `POST /api/deploy` documents the `X-Deploy-Timestamp` and `X-Deploy-Signature` headers, the `sha`, `mode` and `run_id` body fields, every response including `409 older_than_live`, the `version` field of `/health`, and the `404` returned when deploys are off
 
 #### Scenario: Unimplemented ntfy features absent
 - **WHEN** a client fetches `GET /agentntfy/openapi.json`

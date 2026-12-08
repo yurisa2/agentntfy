@@ -32,7 +32,7 @@
 
 ## 6. Verification
 
-- [ ] 6.1 Full suite per `AGENTS.md` (lint, unit, JS, HTTP on 8080 and 8081, `docker-modes.sh`, redocly, `openspec validate --all --strict`), plus live: a wrong-signature request gets `401`, a sixth gets `429`, a replay gets `401`, and a manual `workflow_dispatch` redeploy of the previous commit and back both land.
+- [x] 6.1 Full suite per `AGENTS.md` (lint, unit, JS, HTTP on 8080 and 8081, `docker-modes.sh`, redocly, `openspec validate --all --strict`), plus live: a wrong-signature request gets `401`, a sixth gets `429`, a replay gets `401`, and a manual `workflow_dispatch` redeploy of the previous commit and back both land. (2026-12-08: replay `401`, sixth failure `429` with `Retry-After`; auto `96e49eb`, manual rollback to `469198e`, manual forward to `96e49eb`, each confirmed on `/health`. The commit before `469198e` has no deployer, so the rollback target is the first self-deployed commit.)
 
 ## Workflow follow-up
 
