@@ -80,6 +80,22 @@ class RateLimiter
         ];
     }
 
+    /**
+     * Seconds until $key has a whole token again, without taking one (0 = a token is
+     * available). For limits that only count failures but refuse before checking.
+     */
+    public function peek(string $key): int
+    {
+        $file = $this->dir . '/' . hash('sha256', $key) . '.json';
+        $state = is_file($file) ? json_decode((string) @file_get_contents($file), true) : null;
+        if (!is_array($state) || !isset($state['tokens'], $state['updated'])) {
+            return 0;
+        }
+        $elapsed = max(0.0, (float) ($this->clock)() - (float) $state['updated']);
+        $tokens = min((float) $this->burst, (float) $state['tokens'] + $elapsed / $this->refillSeconds);
+        return $tokens >= 1.0 ? 0 : max(1, (int) ceil((1.0 - $tokens) * $this->refillSeconds));
+    }
+
     /** Removes buckets idle for over a day (a full bucket refills long before that). */
     private function collectGarbage(): void
     {

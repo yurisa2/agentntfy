@@ -32,6 +32,12 @@ return (static function (): array {
         'MAX_TOKENS'             => 1000, // topic tokens in storage/tokens.json
         'TOKEN_ISSUE_BURST'      => 10,   // anonymous token claims per client IP...
         'TOKEN_ISSUE_REFILL_SECONDS' => 360, // ...then one every 6 minutes (10/hour)
+        // Self-deploy (self-deploy spec): off unless DEPLOY_SECRET has 32+ characters.
+        'DEPLOY_SECRET'          => '',   // openssl rand -hex 32; the same value as GitHub's DEPLOY_SECRET
+        'DEPLOY_REPO'            => 'yurisa2/agentntfy',
+        'DEPLOY_BRANCH'          => 'main',
+        'DEPLOY_REQUIRED_CHECKS' => 'OpenSpec,Front end and API docs,PHP 8.0.10 on Docker + Varnish',
+        'DEPLOY_GITHUB_TOKEN'    => '',   // optional, read-only: lifts GitHub's shared-IP rate limit
     ];
 
     foreach (array_keys($config) as $key) {
@@ -79,5 +85,15 @@ return (static function (): array {
         'MAX_TOKENS'             => max(1, (int) $config['MAX_TOKENS']),
         'TOKEN_ISSUE_BURST'      => max(1, (int) $config['TOKEN_ISSUE_BURST']),
         'TOKEN_ISSUE_REFILL_SECONDS' => max(0.001, (float) $config['TOKEN_ISSUE_REFILL_SECONDS']),
+        'DEPLOY_SECRET'          => trim((string) $config['DEPLOY_SECRET']),
+        'DEPLOY_REPO'            => preg_match('#^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$#', (string) $config['DEPLOY_REPO']) === 1
+            ? (string) $config['DEPLOY_REPO'] : 'yurisa2/agentntfy',
+        'DEPLOY_BRANCH'          => trim((string) $config['DEPLOY_BRANCH']) !== '' ? trim((string) $config['DEPLOY_BRANCH']) : 'main',
+        'DEPLOY_REQUIRED_CHECKS' => array_values(array_filter(array_map('trim',
+            is_array($config['DEPLOY_REQUIRED_CHECKS']) ? $config['DEPLOY_REQUIRED_CHECKS'] : explode(',', (string) $config['DEPLOY_REQUIRED_CHECKS'])
+        ), static function ($v): bool {
+            return $v !== '';
+        })),
+        'DEPLOY_GITHUB_TOKEN'    => trim((string) $config['DEPLOY_GITHUB_TOKEN']),
     ];
 })();

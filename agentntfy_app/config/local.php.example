@@ -24,4 +24,11 @@ return [
     // Refresh from https://www.cloudflare.com/ips-v4 and /ips-v6.
     // 'TRUSTED_PROXIES'        => '173.245.48.0/20,103.21.244.0/22,...,2400:cb00::/32,...',
     // 'CLIENT_IP_HEADER'       => 'CF-Connecting-IP',
+    // Self-deploy from GitHub Actions (README "Deploys"): the same value as the
+    // production environment's DEPLOY_SECRET. Generate with: openssl rand -hex 32
+    // 'DEPLOY_SECRET'          => 'replace-with-64-hex-characters',
+    // 'DEPLOY_REPO'            => 'yurisa2/agentntfy',
+    // 'DEPLOY_BRANCH'          => 'main',
+    // 'DEPLOY_REQUIRED_CHECKS' => 'OpenSpec,Front end and API docs,PHP 8.0.10 on Docker + Varnish',
+    // 'DEPLOY_GITHUB_TOKEN'    => '', // optional fine-grained, read-only token
 ];

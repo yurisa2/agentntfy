@@ -55,5 +55,11 @@ before every commit.
 
 ## Deploy
 
-Only when the owner asks. Upload the changed files under `agentntfy_app/` and `public_html/`
-over SFTP, then smoke-test the live site with a throwaway topic and delete it afterwards.
+Pushing to `main` deploys: when CI is green, `.github/workflows/deploy.yml` sends a signed
+request and the server updates itself (README "Deploys"). So push to `main` only when the owner
+asks, and check the `Deploy` run and `/health` `version` afterwards. Roll back with the `Deploy`
+workflow's "Run workflow" and an earlier commit of `main`.
+
+SFTP uploads are only for the first install and for recovery if a deploy breaks the deployer.
+The deploy secret, like the admin token, lives only in the server's `config/local.php`, GitHub's
+`production` environment and `.deploy/` (gitignored): never print it or commit it.

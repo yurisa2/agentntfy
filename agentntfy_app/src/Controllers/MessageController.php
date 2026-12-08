@@ -8,6 +8,7 @@ use AgentNtfy\Core\Request;
 use AgentNtfy\Core\Response;
 use AgentNtfy\Core\Router;
 use AgentNtfy\Core\WriteLimits;
+use AgentNtfy\Deploy\Swapper;
 use AgentNtfy\Models\InvalidParameterException;
 use AgentNtfy\Models\InvalidPriorityException;
 use AgentNtfy\Models\Message;
@@ -30,6 +31,7 @@ class MessageController
     private ?WriteLimits $writeLimits;
     private bool $allowAnonymous;
     private int $maxMessages;
+    private string $deployStateFile;
 
     public function __construct(
         TopicRepositoryInterface $repo,
@@ -37,7 +39,8 @@ class MessageController
         string $openApiPath = '',
         ?WriteLimits $writeLimits = null,
         bool $allowAnonymous = false,
-        int $maxMessages = 500
+        int $maxMessages = 500,
+        string $deployStateFile = ''
     ) {
         $this->repo = $repo;
         $this->basePath = $basePath;
@@ -45,6 +48,7 @@ class MessageController
         $this->writeLimits = $writeLimits;
         $this->allowAnonymous = $allowAnonymous;
         $this->maxMessages = max(1, $maxMessages);
+        $this->deployStateFile = $deployStateFile;
     }
 
     private function allowWrite(bool $isAdmin, string $topic): bool
@@ -78,9 +82,11 @@ class MessageController
     public function health(): void
     {
         $writable = $this->repo->isWritable();
+        $current = $this->deployStateFile !== '' ? Swapper::readCurrent($this->deployStateFile) : null;
         Response::json([
             'status'           => $writable ? 'ok' : 'error',
             'storage_writable' => $writable,
+            'version'          => $current['sha'] ?? 'unknown',
         ], $writable ? 200 : 503);
     }
 

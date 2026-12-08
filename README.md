@@ -25,7 +25,8 @@ docker compose exec -T app php /var/www/tests/run.php
 tests/http/all.sh http://localhost:8080/agentntfy dev-secret-token
 tests/http/all.sh http://localhost:8081/agentntfy dev-secret-token
 
-# Docker-only checks: fail-closed 503, anonymous mode, unwritable storage, internal errors
+# Docker-only checks: fail-closed 503, anonymous mode, unwritable storage, internal errors,
+# the self-deploy swap marker and signed deploy requests (tests/http/deploy-sign.sh)
 # (recreates the app container with other settings, then restores it)
 tests/http/docker-modes.sh
 
@@ -81,7 +82,7 @@ All paths are relative to the install URL (`BASE_PATH`, e.g. `https://example.co
 | `DELETE` | `/api/tokens/{id}` | Revoke a topic token | the topic's token or admin |
 | `DELETE` | `/{topic}` | Delete the topic and its messages | admin |
 | `GET` | `/api/topics` | `{"topics":[{"topic","updated_at"}]}`, newest first | admin |
-| `GET` | `/health` | `{"status":"ok","storage_writable":true}` | none |
+| `GET` | `/health` | `{"status":"ok","storage_writable":true,"version":"<deployed commit or unknown>"}` | none |
 | `GET` | `/openapi.json` | This API as an OpenAPI 3.0.3 document | none |
 | `GET` | `/llms.txt` | Short plain-text quick start for agents, with this server's URL | none |
 
@@ -184,6 +185,10 @@ Settings come from environment variables (Docker) or `agentntfy_app/config/local
 | `TRUSTED_PROXIES` | `''` | CIDRs (comma-separated or array) of proxies allowed to report the client IP. |
 | `CLIENT_IP_HEADER` | `''` | Header those proxies set, e.g. `CF-Connecting-IP`. Ignored from any other address. |
 | `MAX_TOPICS` / `MAX_MESSAGES_PER_TOPIC` / `MAX_BODY_BYTES` | `100` / `500` / `65536` | Storage limits. |
+| `DEPLOY_SECRET` | `''` | Turns on `POST /api/deploy` when 32+ characters (see "Deploys"). The same value as GitHub's `DEPLOY_SECRET`. |
+| `DEPLOY_REPO` / `DEPLOY_BRANCH` | `yurisa2/agentntfy` / `main` | Where deploys come from. |
+| `DEPLOY_REQUIRED_CHECKS` | the three CI job names | Check runs whose latest run must succeed for a commit to deploy. |
+| `DEPLOY_GITHUB_TOKEN` | `''` | Optional read-only token; lifts GitHub's shared-IP rate limit. |
 
 Some shared hosts (including the reference one) already rewrite `REMOTE_ADDR` from a client-supplied `CF-Connecting-IP` before PHP runs, even for requests that bypass Cloudflare. PHP can't detect that, so per-IP limits there can be dodged by forging the header; the per-topic ceiling is the backstop.
 
@@ -203,6 +208,8 @@ Target: Apache 2.2 or 2.4 + CGI/FastCGI + suPHP behind a cache (Varnish or Cloud
         └── assets/
 ```
 
+This is the first install, and the recovery path if a deploy ever breaks the deployer. After the first install, deploys come from GitHub Actions (see "Deploys").
+
 1. Run the full local suite first (see "Local development").
 2. Upload `agentntfy_app/` next to `public_html/`, and `public_html/agentntfy/` into `public_html/agentntfy/`. Don't upload `docker/`, `tests/`, `openspec/` or any file from `agentntfy_app/storage/` (only its empty directories).
 3. Create `agentntfy_app/config/local.php` from `local.php.example` and set a long random `API_TOKEN` (e.g. `openssl rand -hex 32`), plus `ALLOW_ANONYMOUS`, `MESSAGE_TTL` and, behind Cloudflare, `TRUSTED_PROXIES`/`CLIENT_IP_HEADER` (see "Configuration"). suPHP usually exposes no environment variables, so this file is where configuration lives on the host.
@@ -220,3 +227,29 @@ Notes:
 - On Apache 2.4.4+, `/agentntfy` (no trailing slash) is served directly via `DirectorySlash Off` + `RewriteOptions AllowNoSlash` in `.htaccess`, so `curl -X POST "$NTFY_URL"` works without a redirect. Apache 2.2 does not support `AllowNoSlash`; `.htaccess` enables it only behind `<IfVersion >= 2.4.4>`, and on 2.2 the slash-less URL gets a 301 to `/agentntfy/`. There, set `NTFY_URL` with the trailing slash for JSON publishes to the root. Topic URLs are unaffected.
 - Varnish may cache `assets/` for its default TTL (about 2 minutes), so UI changes can take that long to appear. Dynamic responses are never cached.
 - Errors are logged to `agentntfy_app/storage/logs/php-error.log`.
+
+## Deploys
+
+Every push to `main` whose CI passes is deployed by the server itself. No SSH password or key is involved: GitHub Actions sends one signed request, and the server pulls the code from GitHub.
+
+How it fits together:
+
+1. A push to `main` runs `CI` (`.github/workflows/ci.yml`): the `OpenSpec`, `Front end and API docs` and `PHP 8.0.10 on Docker + Varnish` jobs.
+2. When `CI` completes green for a push to this repository's `main`, `Deploy` (`.github/workflows/deploy.yml`) starts. Pull requests and forks never trigger it. If `main` has moved on since, it ends as superseded and the newer commit's run deploys instead.
+3. `scripts/deploy-request.sh` sends `POST /api/deploy` with `{"sha","mode":"auto","run_id"}`, signed with HMAC-SHA256 over `"<timestamp>.<body>"` using `DEPLOY_SECRET` from the `production` environment.
+4. The server checks the signature (300 s window; a signature never passes twice). It then asks GitHub whether the commit is on `main` and whether the latest run of each required check succeeded. For `auto`, it also checks that the commit is newer than the live one.
+5. It downloads exactly that commit's archive (20 MB cap) and unpacks only `agentntfy_app/` and `public_html/agentntfy/`, never `config/local.php` or `storage/`. Then it swaps files one atomic rename at a time, restoring everything if a step fails. Requests that arrive during the swap get `503 deploying` with `Retry-After: 2`.
+6. `Deploy` waits until `/health` reports the commit as `version`, smoke-tests `/llms.txt` and `/openapi.json`, and writes the deployed and previous commits to the run summary.
+
+Every request to the endpoint is a line in `agentntfy_app/storage/logs/deploy.log`: time, client IP, commit, mode, run id, status and error. It never contains the secret or a signature. The live commit and the run that deployed it are in `agentntfy_app/storage/deploy/current.json`.
+
+Rollback or repair: in GitHub, Actions → Deploy → Run workflow on `main`, with a commit id of `main`. That sends a `manual` request. It may go back to an older green commit, or reinstall the live one to undo hand edits. It still must be a green commit of `main`.
+
+Bootstrap (once): upload the release containing the deployer over SFTP as in "Shared-host deployment". Then generate the secret without printing it (`openssl rand -hex 32`). Put it in the server's `config/local.php` as `DEPLOY_SECRET`, and store it in GitHub with `gh secret set DEPLOY_SECRET --env production`. Create the `production` environment with a deployment branch rule for `main`. The next green push deploys itself.
+
+Turning it off: remove `DEPLOY_SECRET` from `config/local.php`, which makes the endpoint `404` again, and disable the `Deploy` workflow. Deploys then go back to SFTP uploads.
+
+Security notes:
+- Whoever holds the secret can deploy any green commit of `main`, including rolling back to an older one, but nothing else.
+- Failed signatures are limited to 5 per client IP, then one per 10 minutes. That is only an extra layer, since this host's client IP can be forged; the 64-character random secret is the real protection.
+- To rotate the secret, change it in both places.

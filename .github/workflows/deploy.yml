@@ -1,0 +1,171 @@
+# Self-deploy (openspec/specs/self-deploy): ships every green push to main, one at a time.
+#
+# - Automatic: when the CI workflow completes with success for a push to main of this
+#   repository (never a pull request or a fork), and the commit is still main's tip,
+#   send a signed "auto" request. The server deploys only commits newer than the live one.
+# - By hand (Run workflow, on main): any commit of main as a "manual" request, to roll
+#   back to an earlier green commit or to reinstall the live one.
+#
+# The server does the real checks again (green on main, newer than live) and pulls the
+# code from GitHub itself; this workflow holds only DEPLOY_SECRET (production environment).
+name: Deploy
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: "Commit of main to deploy (40 hex characters). Sent as manual: may roll back or reinstall the live commit."
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Deploy to production
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'push' &&
+       github.event.workflow_run.head_branch == 'main' &&
+       github.event.workflow_run.head_repository.full_name == github.repository)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: production
+      url: https://www.sa2.com.br/agentntfy/health
+    env:
+      BASE_URL: https://www.sa2.com.br/agentntfy
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Choose the commit and mode
+        id: target
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          RUN_SHA: ${{ github.event.workflow_run.head_sha }}
+          INPUT_SHA: ${{ inputs.sha }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT" = workflow_dispatch ]; then
+            sha="$INPUT_SHA"; mode=manual
+          else
+            sha="$RUN_SHA"; mode=auto
+          fi
+          if ! [[ "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Not a 40-character lowercase commit id: $sha"
+            exit 1
+          fi
+          skip=false
+          if [ "$mode" = auto ]; then
+            tip="$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)"
+            if [ "$sha" != "$tip" ]; then
+              echo "::notice::$sha is superseded by $tip on main; that commit's own run deploys it."
+              skip=true
+              echo "tip=$tip" >> "$GITHUB_OUTPUT"
+            fi
+          fi
+          {
+            echo "sha=$sha"
+            echo "mode=$mode"
+            echo "skip=$skip"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Send the signed deploy request
+        id: deploy
+        if: steps.target.outputs.skip != 'true'
+        env:
+          DEPLOY_SECRET: ${{ secrets.DEPLOY_SECRET }}
+          SHA: ${{ steps.target.outputs.sha }}
+          MODE: ${{ steps.target.outputs.mode }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          set -uo pipefail
+          # Up to three retries of a 502 (GitHub unreachable from the server), each signed
+          # afresh: the server never accepts the same signature twice.
+          for attempt in 1 2 3 4; do
+            rc=0
+            scripts/deploy-request.sh "$BASE_URL" "$SHA" "$MODE" "$RUN_ID" > response.json || rc=$?
+            echo "attempt $attempt: $(cat response.json)"
+            [ "$rc" -eq 0 ] && break
+            if [ "$rc" -eq 2 ] && [ "$attempt" -lt 4 ]; then
+              sleep 20
+              continue
+            fi
+            echo "::error::Deploy request refused: $(cat response.json)"
+            exit 1
+          done
+          {
+            echo "status=$(jq -r .status response.json)"
+            echo "previous=$(jq -r '.previous // ""' response.json)"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Wait until /health reports the commit
+        if: steps.target.outputs.skip != 'true'
+        env:
+          SHA: ${{ steps.target.outputs.sha }}
+        run: |
+          set -uo pipefail
+          version=""
+          for _ in $(seq 1 24); do
+            version="$(curl -fsS --max-time 10 -H 'User-Agent: agentntfy-deploy/1' "$BASE_URL/health" | jq -r .version 2>/dev/null || true)"
+            if [ "$version" = "$SHA" ]; then
+              echo "Live: $version"
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "::error::/health still reports '${version:-nothing}' after 2 minutes, expected $SHA"
+          exit 1
+
+      - name: Smoke-test public routes
+        if: steps.target.outputs.skip != 'true'
+        run: |
+          set -uo pipefail
+          for path in /health /llms.txt /openapi.json; do
+            code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 15 -H 'User-Agent: agentntfy-deploy/1' "$BASE_URL$path")"
+            echo "$path: $code"
+            if [ "$code" != 200 ]; then
+              echo "::error::$path answered $code"
+              exit 1
+            fi
+          done
+
+      - name: Summary
+        if: always()
+        env:
+          SHA: ${{ steps.target.outputs.sha }}
+          MODE: ${{ steps.target.outputs.mode }}
+          SKIP: ${{ steps.target.outputs.skip }}
+          TIP: ${{ steps.target.outputs.tip }}
+          STATUS: ${{ steps.deploy.outputs.status }}
+          PREVIOUS: ${{ steps.deploy.outputs.previous }}
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          {
+            echo "### Deploy"
+            echo ""
+            echo "| | |"
+            echo "|---|---|"
+            echo "| Commit | \`${SHA:-?}\` |"
+            echo "| Mode | ${MODE:-?} |"
+            if [ "$SKIP" = true ]; then
+              echo "| Result | superseded by \`$TIP\` (not sent) |"
+            else
+              echo "| Server | ${STATUS:-no answer} |"
+              echo "| Previous | \`${PREVIOUS:-}\` |"
+              echo "| Job | $JOB_STATUS |"
+            fi
+            echo "| Run | $GITHUB_RUN_ID (in the server's deploy log) |"
+          } >> "$GITHUB_STEP_SUMMARY"

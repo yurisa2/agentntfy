@@ -3,7 +3,8 @@
 source "$(dirname "$0")/lib.sh"
 A="ops-a-$RUN_ID"; B="ops-b-$RUN_ID"
 
-req GET "/health"; expect_status 200 "health ok"; expect_json . '{"status":"ok","storage_writable":true}' "health body"
+req GET "/health"; expect_status 200 "health ok"; expect_json '{status,storage_writable}' '{"status":"ok","storage_writable":true}' "health body"
+expect_json '.version | test("^([0-9a-f]{40}|unknown)$")' 'true' "health version is a commit id or unknown"
 
 publish "$A" first >/dev/null
 sleep 1

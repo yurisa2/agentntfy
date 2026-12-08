@@ -56,20 +56,21 @@ lifecycle:
         7. openspec validate --all --strict
     secret-scan:
       title: Check that no secret is staged
-      description: The repo is public; the admin token must never be committed or printed.
+      description: The repo is public; the admin token and the deploy secret must never be committed or printed.
       instructions: |
-        Stage the change, then check the staged diff for the admin token without printing it:
-        TK=$(tr -d '\n' < .deploy/bearer); git diff --cached | grep -qF "$TK" && echo FOUND || echo clean
-        Also confirm .deploy/, agentntfy_app/config/local.php and agentntfy_app/storage/tokens.json are
-        not staged. On FOUND, unstage and stop.
+        Stage the change, then check the staged diff for each secret in .deploy/ without printing it:
+        for f in .deploy/bearer .deploy/deploy_secret; do [ -f "$f" ] || continue; TK=$(tr -d '\n' < "$f"); git diff --cached | grep -qF "$TK" && echo "FOUND $f" || echo "clean $f"; done
+        Also confirm .deploy/, agentntfy_app/config/local.php, agentntfy_app/storage/tokens.json and
+        agentntfy_app/storage/deploy/ are not staged. On FOUND, unstage and stop.
     ship:
-      title: Commit, then offer deploy
-      description: One commit per archived change; deploy only when the user says so.
+      title: Commit, then offer to push (which deploys)
+      description: One commit per archived change; pushing to main deploys, so push only when the user says so.
       instructions: |
         Commit the code, tests, docs and the archived change together, with a message that says what
-        changed for users. Ask the user before pushing or deploying. To deploy, upload only the changed
-        files under agentntfy_app/ and public_html/ over SFTP, then smoke-test the live site with a
-        throwaway topic and delete it afterwards.
+        changed for users. Ask the user before pushing: a green push to main is deployed by GitHub
+        Actions (.github/workflows/deploy.yml). After pushing, watch the CI and Deploy runs, confirm
+        /health reports the pushed commit as version, then smoke-test the live site with a throwaway
+        topic and delete it afterwards. SFTP uploads are only for bootstrap or recovery.
   triggers:
     - on: change.apply.completed
       action: verify

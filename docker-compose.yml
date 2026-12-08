@@ -23,6 +23,8 @@ services:
       MESSAGE_TTL: "${MESSAGE_TTL:-0}"
       TRUSTED_PROXIES: "${TRUSTED_PROXIES:-}"
       CLIENT_IP_HEADER: "${CLIENT_IP_HEADER:-}"
+      DEPLOY_SECRET: "${DEPLOY_SECRET:-}"           # self-deploy stays off unless a test sets it
+      DEPLOY_GITHUB_TOKEN: "${DEPLOY_GITHUB_TOKEN:-}"
     volumes:
       - ./agentntfy_app:/var/www/agentntfy_app
       - ./public_html/agentntfy:/var/www/html/agentntfy

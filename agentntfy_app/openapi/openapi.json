@@ -43,6 +43,10 @@
     {
       "name": "tokens",
       "description": "Self-issued topic tokens."
+    },
+    {
+      "name": "deploy",
+      "description": "Self-deploy from GitHub Actions (off unless DEPLOY_SECRET is set)."
     }
   ],
   "paths": {
@@ -136,7 +140,8 @@
                 },
                 "example": {
                   "status": "ok",
-                  "storage_writable": true
+                  "storage_writable": true,
+                  "version": "3bb32a56ecd25a3a66da004600666b909193e040"
                 }
               }
             }
@@ -150,7 +155,8 @@
                 },
                 "example": {
                   "status": "error",
-                  "storage_writable": false
+                  "storage_writable": false,
+                  "version": "unknown"
                 }
               }
             }
@@ -1350,6 +1356,238 @@
           }
         }
       }
+    },
+    "/api/deploy": {
+      "post": {
+        "tags": [
+          "deploy"
+        ],
+        "operationId": "deploy",
+        "summary": "Deploy a green commit of the deploy branch (signed)",
+        "description": "Called by GitHub Actions (`.github/workflows/deploy.yml`, via `scripts/deploy-request.sh`), not by agents. Exists only when the server has DEPLOY_SECRET (32+ characters); otherwise the path answers `404 not_found` like any unknown route. Authentication is the HMAC signature in the headers below, not a bearer token.\n\nThe server checks the signature and body, then asks GitHub whether the commit is on DEPLOY_BRANCH and the latest run of every DEPLOY_REQUIRED_CHECKS check succeeded, and (for `auto`) whether it is newer than the live commit. It then downloads exactly that commit, unpacks only `agentntfy_app/` and `public_html/agentntfy/` (never `config/local.php` or `storage/`), and swaps the files in, restoring the previous ones if anything fails. While files are being swapped, every other route answers `503 deploying` with `Retry-After: 2`. Failed signatures are rate limited per client IP (5, then one per 10 minutes).",
+        "security": [],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/DeployTimestamp"
+          },
+          {
+            "$ref": "#/components/parameters/DeploySignature"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeployRequest"
+              },
+              "example": {
+                "sha": "3bb32a56ecd25a3a66da004600666b909193e040",
+                "mode": "auto",
+                "run_id": 20251208123
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "`deployed`, or `unchanged` for an `auto` request naming the live commit.",
+            "headers": {
+              "Cache-Control": {
+                "$ref": "#/components/headers/NoStore"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeployResult"
+                },
+                "examples": {
+                  "deployed": {
+                    "value": {
+                      "status": "deployed",
+                      "version": "3bb32a56ecd25a3a66da004600666b909193e040",
+                      "previous": "87a5137e2d8c9b9bd1c1c4f0a0b4e0a9c2f1d3e4"
+                    }
+                  },
+                  "unchanged": {
+                    "value": {
+                      "status": "unchanged",
+                      "version": "3bb32a56ecd25a3a66da004600666b909193e040"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid_request`: the body is not `{\"sha\",\"mode\"?,\"run_id\"?}` with valid values.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "error": "invalid_request"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthorized`: missing or wrong signature, a timestamp outside 300 seconds, or a signature already used.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "error": "unauthorized"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: deploys are off on this server (no DEPLOY_SECRET, or one under 32 characters).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "error": "not_found"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "`method_not_allowed`: only POST, when deploys are on.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "error": "method_not_allowed"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`older_than_live`: an `auto` request for a commit that is not newer than the live one; `deploy_in_progress`: another deploy is running.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "older_than_live": {
+                    "value": {
+                      "error": "older_than_live"
+                    }
+                  },
+                  "deploy_in_progress": {
+                    "value": {
+                      "error": "deploy_in_progress"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "`commit_not_deployable`: the commit is not on the deploy branch, or a required check did not succeed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "error": "commit_not_deployable"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited`: too many failed signatures from this client IP. Answered before the signature is checked.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "error": "rate_limited"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`deploy_failed`: the swap failed and the previous files were restored.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "error": "deploy_failed"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "`upstream_unavailable`: GitHub could not be asked (retry, signed afresh); `invalid_release`: the archive is over 20 MB, corrupt, or lacks index.php or autoload.php.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "upstream_unavailable": {
+                    "value": {
+                      "error": "upstream_unavailable"
+                    }
+                  },
+                  "invalid_release": {
+                    "value": {
+                      "error": "invalid_release"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "`deploying`: files are being swapped (any route).",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "error": "deploying"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -1744,6 +1982,26 @@
           "type": "string",
           "pattern": "^[A-Za-z0-9_-]{1,64}$",
           "example": "yRG4VtDiFTAK"
+        }
+      },
+      "DeployTimestamp": {
+        "name": "X-Deploy-Timestamp",
+        "in": "header",
+        "required": true,
+        "description": "Unix seconds when the request was signed; refused when more than 300 seconds from the server clock.",
+        "schema": {
+          "type": "integer",
+          "example": 1765195200
+        }
+      },
+      "DeploySignature": {
+        "name": "X-Deploy-Signature",
+        "in": "header",
+        "required": true,
+        "description": "`sha256=` followed by the hex HMAC-SHA256 of `<X-Deploy-Timestamp>.<raw request body>`, keyed with DEPLOY_SECRET. A signature that passed once never passes again, so every attempt (retries included) is signed afresh.",
+        "schema": {
+          "type": "string",
+          "pattern": "^sha256=[0-9a-f]{64}$"
         }
       }
     },
@@ -2200,7 +2458,8 @@
         "type": "object",
         "required": [
           "status",
-          "storage_writable"
+          "storage_writable",
+          "version"
         ],
         "properties": {
           "status": {
@@ -2212,6 +2471,11 @@
           },
           "storage_writable": {
             "type": "boolean"
+          },
+          "version": {
+            "type": "string",
+            "description": "Commit id of the last self-deploy, or `unknown` before the first one (or when the code was uploaded by hand).",
+            "example": "3bb32a56ecd25a3a66da004600666b909193e040"
           }
         }
       },
@@ -2263,16 +2527,22 @@
             "type": "string",
             "enum": [
               "already_claimed",
+              "commit_not_deployable",
+              "deploy_failed",
+              "deploy_in_progress",
+              "deploying",
               "empty_message",
               "forbidden",
               "internal_error",
               "invalid_parameter",
               "invalid_priority",
+              "invalid_release",
               "invalid_request",
               "invalid_topic",
               "message_not_found",
               "method_not_allowed",
               "not_found",
+              "older_than_live",
               "payload_too_large",
               "presence_limit_reached",
               "rate_limited",
@@ -2284,6 +2554,7 @@
               "topic_not_found",
               "topic_taken",
               "unauthorized",
+              "upstream_unavailable",
               "version_mismatch"
             ]
           }
@@ -2465,6 +2736,61 @@
         "properties": {
           "revoked": {
             "type": "string"
+          }
+        }
+      },
+      "DeployRequest": {
+        "type": "object",
+        "required": [
+          "sha"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "sha": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{40}$",
+            "example": "3bb32a56ecd25a3a66da004600666b909193e040",
+            "description": "The commit to deploy: 40 lowercase hex characters."
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "auto",
+              "manual"
+            ],
+            "default": "auto",
+            "description": "`auto` (GitHub Actions after a green push) deploys only a commit newer than the live one, and answers `unchanged` for the live one. `manual` (started by hand) may also roll back to an older green commit or reinstall the live one."
+          },
+          "run_id": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "The GitHub Actions run that sent the request, recorded in the deploy log and current.json."
+          }
+        }
+      },
+      "DeployResult": {
+        "type": "object",
+        "required": [
+          "status",
+          "version"
+        ],
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "deployed",
+              "unchanged"
+            ]
+          },
+          "version": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{40}$",
+            "example": "3bb32a56ecd25a3a66da004600666b909193e040",
+            "description": "The live commit after this request."
+          },
+          "previous": {
+            "type": "string",
+            "description": "Only when `deployed`: the commit that was live before, or `unknown`."
           }
         }
       }

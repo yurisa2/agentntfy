@@ -13,7 +13,7 @@ expect_header "Cache-Control: no-store, no-cache, must-revalidate, max-age=0, pr
 expect_header "Pragma: no-cache" "document carries Pragma"
 expect_json '.openapi | startswith("3.0.")' 'true' "OpenAPI 3.0.x"
 expect_json '.servers' "[{\"url\":\"$EXPECTED_SERVER\"}]" "servers[0].url is the base path ($EXPECTED_SERVER)"
-expect_json '.paths | keys' '["/","/api/tokens","/api/tokens/{id}","/api/topics","/health","/llms.txt","/openapi.json","/{topic}","/{topic}/claim/{id}","/{topic}/json","/{topic}/presence","/{topic}/raw","/{topic}/state"]' "documents exactly the implemented paths"
+expect_json '.paths | keys' '["/","/api/deploy","/api/tokens","/api/tokens/{id}","/api/topics","/health","/llms.txt","/openapi.json","/{topic}","/{topic}/claim/{id}","/{topic}/json","/{topic}/presence","/{topic}/raw","/{topic}/state"]' "documents exactly the implemented paths"
 expect_json '[.paths["/{topic}"].post.security // .security | .[] | keys[]] | sort' '["apiKeyAuth","bearerAuth"]' "publish requires a token"
 expect_json '.paths["/health"].get.security' '[]' "health is public"
 expect_json '[.paths["/{topic}"].delete.security[] | keys[]] | sort' '["apiKeyAuth","bearerAuth"]' "delete is admin-only"

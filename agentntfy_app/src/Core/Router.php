@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace AgentNtfy\Core;
 
 use AgentNtfy\Controllers\CoordinationController;
+use AgentNtfy\Controllers\DeployController;
 use AgentNtfy\Controllers\MessageController;
 use AgentNtfy\Controllers\UiController;
 
@@ -24,13 +25,20 @@ class Router
     private MessageController $messages;
     private UiController $ui;
     private ?CoordinationController $coordination;
+    private ?DeployController $deploy;
 
-    public function __construct(Auth $auth, MessageController $messages, UiController $ui, ?CoordinationController $coordination = null)
-    {
+    public function __construct(
+        Auth $auth,
+        MessageController $messages,
+        UiController $ui,
+        ?CoordinationController $coordination = null,
+        ?DeployController $deploy = null
+    ) {
         $this->auth = $auth;
         $this->messages = $messages;
         $this->ui = $ui;
         $this->coordination = $coordination;
+        $this->deploy = $deploy;
     }
 
     public function dispatch(Request $request): void
@@ -176,9 +184,15 @@ class Router
         Response::error('not_found', 404);
     }
 
-    /** /api/topics (admin), /api/tokens and /api/tokens/{id} (topic tokens). */
+    /** /api/topics (admin), /api/tokens and /api/tokens/{id} (topic tokens), /api/deploy (signed). */
     private function dispatchApi(Request $request, string $method, string $path): void
     {
+        // Without DEPLOY_SECRET there is no deploy controller: the path is an unknown route (404).
+        if ($path === '/api/deploy' && $this->deploy !== null) {
+            $this->deploy->route($request, $method);
+            return;
+        }
+
         if ($path === '/api/topics') {
             if ($method !== 'GET') {
                 Response::error('method_not_allowed', 405);

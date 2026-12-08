@@ -10,3 +10,4 @@ agentntfy_app/config/local.php
 agentntfy_app/storage/ratelimit/*.json
 agentntfy_app/storage/tokens.json
 agentntfy_app/storage/tokens.json.*.tmp
+agentntfy_app/storage/deploy/

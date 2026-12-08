@@ -5,6 +5,7 @@
 #   messaging-api: /health 503 when storage is not writable
 #   abuse-limits: write limits, per-topic ceiling with forged client IPs, token issuance
 #   topic-access: self-issued topic tokens, claimed topics, revocation
+#   self-deploy: off by default, the swap marker, signed requests (tests/http/deploy-sign.sh)
 # Restores the default container on exit. Usage: tests/http/docker-modes.sh
 set -euo pipefail
 cd "$(dirname "$0")/../.."
@@ -17,6 +18,7 @@ recreate() { # env assignments...
   die "app did not come back up"
 }
 restore() {
+  docker compose exec -T app rm -f /var/www/agentntfy_app/storage/deploy/swapping >/dev/null 2>&1 || true
   recreate API_TOKEN="${TOKEN}"
   # Varnish resolves the app's IP at startup; restart it if the proxy profile is running
   if [ -n "$(docker compose --profile proxy ps -q varnish 2>/dev/null)" ]; then
@@ -146,7 +148,7 @@ req DELETE "/$TC-other" "${AUTH[@]}"
 
 echo "-- storage path missing"
 recreate API_TOKEN="$TOKEN" STORAGE_PATH=/nonexistent/storage
-req GET "/health"; expect_status 503 "health reports unwritable storage"; expect_json . '{"status":"error","storage_writable":false}' "health error body"
+req GET "/health"; expect_status 503 "health reports unwritable storage"; expect_json . '{"status":"error","storage_writable":false,"version":"unknown"}' "health error body"
 req POST "/$T" "${AUTH[@]}" -d hi; expect_status 500 "storage failure becomes 500"
 expect_json . '{"error":"internal_error"}' "500 body is generic"
 expect_body_lacks "/var/www" "no filesystem path leaked"
@@ -174,6 +176,28 @@ req GET "/ttl-old/raw?poll=1" "${AUTH[@]}"; expect_body "" "expired message no l
 req GET "/api/topics" "${AUTH[@]}"; expect_json '[.topics[].topic]' '[]' "fully expired topic hidden from the list"
 req POST "/ttl-new" "${AUTH[@]}" -d "fresh"; expect_status 200 "expired topic freed its slot for a new topic"
 docker compose exec -T app sh -c 'test ! -e /tmp/agentntfy-ttl/topics/ttl-old.json' && pass "expired topic file purged" || die "expired topic file still on disk"
+
+echo "-- self-deploy off by default; the swap marker holds requests back"
+recreate API_TOKEN="$TOKEN"
+req POST "/api/deploy" -d '{}'; expect_status 404 "no DEPLOY_SECRET: deploy route is unknown"; expect_json . '{"error":"not_found"}' "404 body"
+req GET "/health"; expect_json .version '"unknown"' "never self-deployed: version unknown"
+MARKER=/var/www/agentntfy_app/storage/deploy/swapping
+docker compose exec -T app sh -c "mkdir -p \$(dirname $MARKER) && chown www-data \$(dirname $MARKER) && touch $MARKER"
+req GET "/$T/json?poll=1" "${AUTH[@]}"; expect_status 503 "poll during a swap: 503"
+expect_json . '{"error":"deploying"}' "503 body"; expect_header "Retry-After: 2" "Retry-After: 2"; expect_header "Cache-Control: no-store" "503 not cacheable"
+docker compose exec -T app touch -d '61 seconds ago' "$MARKER"
+req GET "/$T/json?poll=1" "${AUTH[@]}"; expect_status 200 "marker older than 60 s ignored"
+docker compose exec -T app rm -f "$MARKER"
+
+echo "-- self-deploy on: signatures from scripts/deploy-request.sh"
+DEPLOY_SECRET="$(openssl rand -hex 32)"
+recreate API_TOKEN="$TOKEN" DEPLOY_SECRET="$DEPLOY_SECRET"
+DEPLOY_SECRET="$DEPLOY_SECRET" bash tests/http/deploy-sign.sh "$BASE_URL" | sed 's/^/  /'
+pass "deploy-sign.sh passed"
+recreate API_TOKEN="$TOKEN" DEPLOY_SECRET=short-secret-under-32
+req POST "/api/deploy" -d '{}'; expect_status 404 "secret under 32 characters: still 404"
+docker compose exec -T app sh -c 'tail -1 /var/www/agentntfy_app/storage/logs/deploy.log' | grep -q '"error":"deploy_secret_too_short"' && pass "short secret logged" || die "short secret not logged"
+docker compose exec -T app rm -f /var/www/agentntfy_app/storage/logs/deploy.log
 
 echo "-- corrupt topic file self-heals"
 recreate API_TOKEN="$TOKEN"

@@ -10,6 +10,21 @@ $appRoot = dirname(__DIR__, 2) . '/agentntfy_app';
 require $appRoot . '/src/autoload.php';
 $config = require $appRoot . '/config/app.php';
 
+// While a self-deploy swaps files, hold new requests back (self-deploy spec). A marker
+// older than 60 s is from a crashed deploy and is ignored. Inline, so no class loads.
+$swapMarker = @filemtime($config['STORAGE_PATH'] . '/deploy/swapping');
+if ($swapMarker !== false && time() - $swapMarker <= 60) {
+    http_response_code(503);
+    header('Cache-Control: no-store, no-cache, must-revalidate, max-age=0, private');
+    header('Pragma: no-cache');
+    header('Expires: 0');
+    header('X-Content-Type-Options: nosniff');
+    header('Retry-After: 2');
+    header('Content-Type: application/json; charset=utf-8');
+    echo '{"error":"deploying"}' . "\n";
+    exit;
+}
+
 // Dedicated error log inside private storage (the host's error_log is unset).
 $logsDir = $config['STORAGE_PATH'] . '/logs';
 if (is_dir($logsDir) && is_writable($logsDir)) {
@@ -41,6 +56,22 @@ $writeLimits = new \AgentNtfy\Core\WriteLimits(
     $clientIp
 );
 
+// Self-deploy endpoint: only built when DEPLOY_SECRET is set (otherwise POST /api/deploy is a 404).
+$deploy = null;
+if ($config['DEPLOY_SECRET'] !== '') {
+    $deployState = $config['STORAGE_PATH'] . '/deploy';
+    $deploy = new \AgentNtfy\Controllers\DeployController(
+        $config['DEPLOY_SECRET'],
+        new \AgentNtfy\Deploy\Signature($config['DEPLOY_SECRET'], $deployState . '/seen.json'),
+        new \AgentNtfy\Deploy\GitHubClient($config['DEPLOY_REPO'], $config['DEPLOY_BRANCH'], $config['DEPLOY_REQUIRED_CHECKS'], $config['DEPLOY_GITHUB_TOKEN']),
+        new \AgentNtfy\Deploy\ArchiveStager(),
+        new \AgentNtfy\Deploy\Swapper(['agentntfy_app/' => $appRoot, 'public_html/agentntfy/' => __DIR__], $deployState),
+        new \AgentNtfy\Deploy\DeployLog($logsDir . '/deploy.log', [$config['DEPLOY_SECRET'], $config['DEPLOY_GITHUB_TOKEN'], $config['API_TOKEN']]),
+        new \AgentNtfy\Core\RateLimiter($rateDir, \AgentNtfy\Controllers\DeployController::RATE_BURST, \AgentNtfy\Controllers\DeployController::RATE_REFILL_SECONDS),
+        $clientIp
+    );
+}
+
 $router = new \AgentNtfy\Core\Router(
     $auth,
     new \AgentNtfy\Controllers\MessageController(
@@ -49,7 +80,8 @@ $router = new \AgentNtfy\Core\Router(
         $appRoot . '/openapi/openapi.json',
         $writeLimits,
         $config['ALLOW_ANONYMOUS'],
-        $config['MAX_MESSAGES_PER_TOPIC']
+        $config['MAX_MESSAGES_PER_TOPIC'],
+        $config['STORAGE_PATH'] . '/deploy/current.json'
     ),
     new \AgentNtfy\Controllers\UiController($config['BASE_PATH'], $appRoot . '/src/Views', __DIR__ . '/assets'),
     new \AgentNtfy\Controllers\CoordinationController(
@@ -60,6 +92,7 @@ $router = new \AgentNtfy\Core\Router(
         $clientIp,
         $config['ALLOW_ANONYMOUS'],
         $config['PRESENCE_TTL']
-    )
+    ),
+    $deploy
 );
 $router->dispatch($request);
