@@ -17,6 +17,7 @@
   <main class="container">
     <?= $content ?>
   </main>
+  <script src="<?= $e($asset('format.js')) ?>" defer></script>
   <script src="<?= $e($asset('app.js')) ?>" defer></script>
 </body>
 </html>

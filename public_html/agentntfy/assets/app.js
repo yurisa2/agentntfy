@@ -47,6 +47,15 @@
     }
   });
 
+  // Times are ISO 8601 in the viewer's local time with offset (format.js); empty if it is missing.
+  var Fmt = window.AgentNtfyFormat || null;
+  function isoLocal(unixSeconds) {
+    return Fmt ? Fmt.isoLocal(unixSeconds) : '';
+  }
+  function timeEl(unixSeconds) {
+    return Fmt ? Fmt.timeEl(document, unixSeconds) : document.createElement('time');
+  }
+
   function setText(id, text) {
     var el = document.getElementById(id);
     if (el) {
@@ -188,7 +197,7 @@
       li.appendChild(a);
       var ts = document.createElement('span');
       ts.className = 'muted ts';
-      ts.textContent = t.updated_at ? new Date(t.updated_at * 1000).toLocaleString() : '';
+      ts.appendChild(timeEl(t.updated_at));
       li.appendChild(ts);
       list.appendChild(li);
     });
@@ -490,8 +499,9 @@
     }
     var metaEl = document.createElement('span');
     metaEl.className = 'msg-meta';
-    var timeStr = msg.time ? new Date(msg.time * 1000).toLocaleString() : '';
-    metaEl.textContent = 'P' + String(msg.priority || 3) + ' · ' + timeStr + ' · #' + String(msg.id);
+    metaEl.appendChild(document.createTextNode('P' + String(msg.priority || 3) + ' · '));
+    metaEl.appendChild(timeEl(msg.time));
+    metaEl.appendChild(document.createTextNode(' · #' + String(msg.id)));
     header.appendChild(metaEl);
     article.appendChild(header);
 
@@ -545,7 +555,7 @@
       var expired = expires > 0 && expires * 1000 < Date.now();
       badges.appendChild(badge(expired ? 'badge-claim expired' : 'badge-claim',
         (expired ? 'claim expired: ' : 'claimed by ') + msg.claimed_by,
-        expires ? 'Until ' + new Date(expires * 1000).toLocaleString() : ''));
+        expires ? 'Until ' + isoLocal(expires) : ''));
     }
     if (typeof msg.sequence_id === 'string' && msg.sequence_id !== '') {
       badges.appendChild(badge('badge-seq', 'seq ' + msg.sequence_id));
