@@ -10,7 +10,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 source tests/http/lib.sh "${1:-http://localhost:${APP_PORT:-8080}/agentntfy}"
-: "${DEPLOY_SECRET:?set DEPLOY_SECRET to the secret the app was started with}"
+# An explicit exit: under macOS bash 3.2 a failed ${VAR:?} returns lib.sh's EXIT trap status (0).
+[ -n "${DEPLOY_SECRET:-}" ] || die "set DEPLOY_SECRET to the secret the app was started with"
 
 STATE=/var/www/agentntfy_app/storage/deploy
 LIVE=1111111111111111111111111111111111111111
