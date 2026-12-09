@@ -37,14 +37,18 @@ function ratio(a, b) {
 const TEXT = [
   ['text', 'bg'], ['text', 'surface'], ['muted', 'bg'], ['muted', 'surface'], ['placeholder', 'bg'],
   ['link', 'bg'], ['link', 'surface'], ['primary-text', 'primary-bg'], ['primary-text', 'primary-hover'],
-  ['text', 'chip-bg'], ['muted', 'chip-bg'], ['muted', 'kind-human-bg'], ['muted', 'kind-reply-bg'],
-  ['muted', 'kind-signed-bg'], ['text', 'kind-human-bg'], ['text', 'kind-reply-bg'],
-  ['text', 'kind-signed-bg'], ['kind-human-fg', 'kind-human-bg'], ['kind-reply-fg', 'kind-reply-bg'],
-  ['kind-signed-fg', 'kind-signed-bg'], ['claim-fg', 'claim-bg'], ['link', 'chip-bg']
+  ['text', 'chip-bg'], ['muted', 'chip-bg'], ['muted', 'kind-reply-bg'],
+  ['muted', 'kind-signed-bg'], ['text', 'kind-reply-bg'],
+  ['text', 'kind-signed-bg'], ['kind-reply-fg', 'kind-reply-bg'],
+  ['kind-signed-fg', 'kind-signed-bg'], ['claim-fg', 'claim-bg'], ['link', 'chip-bg'],
+  // connection status (Live / Offline / Error)
+  ['ok-fg', 'ok-bg'], ['bad-fg', 'bad-bg']
 ];
 const UI = [
-  ['border', 'bg'], ['border', 'surface'], ['focus', 'bg'], ['focus', 'surface'], ['border', 'kind-human-bg'],
-  ['border', 'kind-reply-bg'], ['border', 'kind-signed-bg']
+  ['border', 'bg'], ['border', 'surface'], ['focus', 'bg'], ['focus', 'surface'],
+  ['border', 'kind-reply-bg'], ['border', 'kind-signed-bg'],
+  // status badge outline and marker on the card
+  ['ok-fg', 'surface'], ['bad-fg', 'surface']
 ];
 
 [['dark', dark], ['light', light]].forEach(([name, p]) => {

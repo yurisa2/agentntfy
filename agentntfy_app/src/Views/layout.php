@@ -10,8 +10,14 @@
   <header class="topbar">
     <a class="brand" href="<?= $e($basePath) ?>/">AgentNtfy</a>
     <div class="token-bar">
-      <input type="password" id="api-token-input" placeholder="Admin or topic token (optional)" aria-label="Admin or topic token" autocomplete="off">
-      <button type="button" id="save-token-btn">Set Token</button>
+      <span id="token-state" class="token-state">No token</span>
+      <button type="button" id="token-set-btn" class="secondary">Set token</button>
+      <button type="button" id="token-clear-btn" class="secondary" hidden>Clear</button>
+      <form id="token-form" class="token-form" hidden>
+        <input type="password" id="api-token-input" placeholder="Admin or topic token (optional)" aria-label="Admin or topic token" autocomplete="off">
+        <button type="submit" id="save-token-btn">Save</button>
+        <button type="button" id="token-cancel-btn" class="secondary">Cancel</button>
+      </form>
     </div>
   </header>
   <main class="container">

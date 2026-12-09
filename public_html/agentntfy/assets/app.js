@@ -16,7 +16,11 @@
   var needToken = false; // set after a 401 without a stored token; cleared when one is saved
 
   var tokenInput = document.getElementById('api-token-input');
-  var saveTokenBtn = document.getElementById('save-token-btn');
+  var tokenForm = document.getElementById('token-form');
+  var tokenStateEl = document.getElementById('token-state');
+  var tokenSetBtn = document.getElementById('token-set-btn');
+  var tokenClearBtn = document.getElementById('token-clear-btn');
+  var tokenCancelBtn = document.getElementById('token-cancel-btn');
 
   function getToken() {
     return sessionStorage.getItem(TOKEN_KEY) || '';
@@ -63,12 +67,77 @@
     }
   }
 
-  function promptForToken(message) {
-    setText(topic ? 'poll-status' : 'topics-status', message);
+  // Topic connection status: the state (idle, live, offline, error) picks the marker and
+  // colour in CSS, so the state and its text are always set together. Unchanged values are
+  // left alone so the polite live region does not repeat itself every poll.
+  function setStatus(state, text) {
+    var el = document.getElementById('poll-status');
+    if (!el) {
+      return;
+    }
+    if (el.getAttribute('data-state') !== state) {
+      el.setAttribute('data-state', state);
+    }
+    if (el.textContent !== text) {
+      el.textContent = text;
+    }
+  }
+
+  // ---- Token control: "No token" + Set token, or "Token set" + Change + Clear. The input
+  // form is shown only while a token is being entered; the token itself is never shown.
+  function showTokenState() {
+    var has = !!getToken();
+    if (tokenStateEl) {
+      tokenStateEl.textContent = has ? 'Token set' : 'No token';
+    }
+    if (tokenSetBtn) {
+      tokenSetBtn.textContent = has ? 'Change' : 'Set token';
+    }
+    if (tokenClearBtn) {
+      tokenClearBtn.hidden = !has;
+    }
+  }
+
+  function openTokenForm() {
+    if (!tokenForm || !tokenInput) {
+      return;
+    }
+    tokenForm.hidden = false;
+    if (tokenSetBtn) {
+      tokenSetBtn.hidden = true;
+    }
+    if (tokenClearBtn) {
+      tokenClearBtn.hidden = true;
+    }
+    tokenInput.value = '';
+    tokenInput.focus();
+  }
+
+  function closeTokenForm(focusControl) {
+    if (!tokenForm) {
+      return;
+    }
+    tokenForm.hidden = true;
     if (tokenInput) {
       tokenInput.value = '';
-      tokenInput.focus();
     }
+    if (tokenSetBtn) {
+      tokenSetBtn.hidden = false;
+    }
+    showTokenState();
+    if (focusControl && tokenSetBtn) {
+      tokenSetBtn.focus();
+    }
+  }
+
+  function promptForToken(message) {
+    if (topic) {
+      setStatus('error', message);
+    } else {
+      setText('topics-status', message);
+    }
+    showTokenState();
+    openTokenForm();
   }
 
   // 401: a stored token was rejected -> forget it and ask again; no token -> this
@@ -91,18 +160,38 @@
     }
   }
 
+  showTokenState();
+  if (tokenSetBtn) {
+    tokenSetBtn.addEventListener('click', openTokenForm);
+  }
+  if (tokenCancelBtn) {
+    tokenCancelBtn.addEventListener('click', function () { closeTokenForm(true); });
+  }
   if (tokenInput) {
-    tokenInput.value = getToken();
     tokenInput.addEventListener('keydown', function (e) {
-      if (e.key === 'Enter' && saveTokenBtn) {
-        saveTokenBtn.click();
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        closeTokenForm(true);
       }
     });
   }
-  if (saveTokenBtn && tokenInput) {
-    saveTokenBtn.addEventListener('click', function () {
+  if (tokenForm && tokenInput) {
+    tokenForm.addEventListener('submit', function (e) {
+      e.preventDefault(); // Enter in the input submits the form
       setToken(tokenInput.value.trim());
       needToken = false;
+      closeTokenForm(true);
+      refresh();
+    });
+  }
+  if (tokenClearBtn) {
+    tokenClearBtn.addEventListener('click', function () {
+      setToken('');
+      needToken = false;
+      showTokenState();
+      if (tokenSetBtn) {
+        tokenSetBtn.focus();
+      }
       refresh();
     });
   }
@@ -297,10 +386,11 @@
   var VIEW_LABELS = { raw: 'Raw', fields: 'Fields', plain: 'Plain' };
   var COLLAPSE_CHARS = 400;
   var COLLAPSE_LINES = 6;
-  var KIND_LABELS = { human: 'Human', reply: 'Reply', signed: 'Signed frame' };
+  var KIND_LABELS = { text: 'Text', reply: 'Reply', signed: 'Signed frame' };
   var messages = [];          // stored messages, in first-seen order
   var indexById = Object.create(null);
   var showRawIds = Object.create(null);   // per-message "raw" control open
+  var dataOpenIds = Object.create(null);  // per-message "data" disclosure open
   var expandedIds = Object.create(null);  // "Show all" open
   var dirty = false;
   var PAGE_SIZE = 50;
@@ -314,6 +404,12 @@
   var olderWrap = null;
   var olderBtn = null;
   var announceReady = false;  // false until the first poll finished: no backlog announcement
+  var firstPageDone = false;  // the first page arrived: an empty feed may say so
+  var FOCUSABLE = 'button, summary, a[href]';
+  var unseen = 0;             // new messages since the newest end was last in view
+  var newestObserver = null;
+  var newBtn = null;
+  var verifyNote = null;
   var view = readView();
   var viewButtons = {};
   var live = document.createElement('div');
@@ -321,6 +417,135 @@
   live.setAttribute('aria-live', 'polite');
   live.setAttribute('role', 'status');
   document.body.appendChild(live);
+
+  function announce(text) {
+    // Clear first so the same text (a second "Copied") is announced again.
+    live.textContent = '';
+    window.setTimeout(function () { live.textContent = text; }, 50);
+  }
+
+  // ---- "N new messages": shown while new messages arrived and the newest end of the feed is
+  // out of view. An IntersectionObserver watches the newest card (last one oldest-first, first
+  // one newest-first); without it the button never shows. "Load older" never counts.
+  function newestCard() {
+    var arts = feed ? feed.querySelectorAll('article[data-id]') : [];
+    if (arts.length === 0) {
+      return null;
+    }
+    return order === 'desc' ? arts[0] : arts[arts.length - 1];
+  }
+
+  function updateNewButton(newestInView) {
+    if (!newBtn) {
+      return;
+    }
+    if (newestInView) {
+      unseen = 0;
+    }
+    newBtn.hidden = unseen === 0;
+    newBtn.className = 'new-msgs' + (order === 'desc' ? ' at-top' : '');
+    newBtn.textContent = unseen + ' new message' + (unseen === 1 ? '' : 's');
+  }
+
+  function buildNewButton() {
+    if (!feed || !feed.parentNode || typeof window.IntersectionObserver !== 'function') {
+      return;
+    }
+    newBtn = document.createElement('button');
+    newBtn.type = 'button';
+    newBtn.hidden = true;
+    newBtn.addEventListener('click', function () {
+      var card = newestCard();
+      unseen = 0;
+      updateNewButton(true);
+      if (card) {
+        card.tabIndex = -1;
+        card.scrollIntoView({ block: 'nearest' });
+        card.focus({ preventScroll: true });
+      }
+    });
+    feed.parentNode.insertBefore(newBtn, feed.nextSibling);
+    newestObserver = new window.IntersectionObserver(function (entries) {
+      entries.forEach(function (entry) {
+        updateNewButton(entry.isIntersecting);
+      });
+    });
+  }
+
+  function watchNewest() {
+    if (!newestObserver) {
+      return;
+    }
+    newestObserver.disconnect();
+    var card = newestCard();
+    if (card) {
+      newestObserver.observe(card); // reports the current state at once, then on every change
+    } else {
+      updateNewButton(true);
+    }
+  }
+
+  // One visible line explains "not verified" while decoded views are on: no hover needed.
+  function buildVerifyNote() {
+    var viewWrap = feed && feed.parentNode ? feed.parentNode.querySelector('.view-control') : null;
+    if (!viewWrap) {
+      return;
+    }
+    verifyNote = document.createElement('p');
+    verifyNote.className = 'muted verify-note';
+    verifyNote.textContent = 'Signed frames are decoded for reading but not verified: this page cannot check signatures.';
+    viewWrap.parentNode.insertBefore(verifyNote, viewWrap.nextSibling);
+    verifyNote.hidden = view === 'raw';
+  }
+
+  // ---- "Post a message": a disclosure, closed by default; its open state is remembered.
+  var COMPOSE_KEY = 'agentntfy_compose_open';
+  var compose = document.getElementById('compose');
+  if (compose) {
+    try {
+      compose.open = window.localStorage.getItem(COMPOSE_KEY) === '1';
+    } catch (e) {
+      compose.open = false;
+    }
+    compose.addEventListener('toggle', function () {
+      try {
+        window.localStorage.setItem(COMPOSE_KEY, compose.open ? '1' : '0');
+      } catch (e) {
+        // storage blocked: the choice just is not remembered
+      }
+    });
+  }
+
+  // ---- Copy buttons on the curl snippets. Without the clipboard API the text is selected
+  // so the user can press Ctrl/Cmd+C.
+  function selectText(el) {
+    var range = document.createRange();
+    range.selectNodeContents(el);
+    var sel = window.getSelection();
+    sel.removeAllRanges();
+    sel.addRange(range);
+    announce('Text selected: press Ctrl+C or Cmd+C to copy');
+  }
+
+  Array.prototype.forEach.call(document.querySelectorAll('[data-copy-target]'), function (btn) {
+    btn.addEventListener('click', function () {
+      var target = document.getElementById(btn.getAttribute('data-copy-target'));
+      if (!target) {
+        return;
+      }
+      var text = target.textContent;
+      var done = function () {
+        announce('Copied');
+        btn.textContent = 'Copied';
+        window.setTimeout(function () { btn.textContent = 'Copy'; }, 2000);
+      };
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        navigator.clipboard.writeText(text).then(done, function () { selectText(target); });
+      } else {
+        selectText(target);
+      }
+    });
+  });
 
   function readView() {
     try {
@@ -343,6 +568,9 @@
       viewButtons[name].setAttribute('aria-checked', on ? 'true' : 'false');
       viewButtons[name].tabIndex = on ? 0 : -1;
     });
+    if (verifyNote) {
+      verifyNote.hidden = v === 'raw';
+    }
     renderAll();
   }
 
@@ -392,13 +620,11 @@
     document.head.appendChild(s);
   }
 
-  function badge(className, text, title) {
+  // Badges carry everything in their text: nothing is left to a hover tooltip.
+  function badge(className, text) {
     var span = document.createElement('span');
     span.className = 'badge-small ' + className;
     span.textContent = text;
-    if (title) {
-      span.title = title;
-    }
     return span;
   }
 
@@ -407,7 +633,7 @@
     if (text.indexOf('B64:') === 0 || text.indexOf('CT1|') === 0) {
       return 'signed';
     }
-    return Array.isArray(msg.tags) && msg.tags.indexOf('ct-mirror') >= 0 ? 'reply' : 'human';
+    return Array.isArray(msg.tags) && msg.tags.indexOf('ct-mirror') >= 0 ? 'reply' : 'text';
   }
 
   function button(text, onClick, expanded) {
@@ -485,6 +711,7 @@
     var text = typeof msg.message === 'string' ? msg.message : '';
     var article = document.createElement('article');
     article.className = 'msg kind-' + kind + ' priority-' + String(Number(msg.priority) || 3);
+    article.setAttribute('data-id', String(msg.id));
 
     var header = document.createElement('div');
     header.className = 'msg-header';
@@ -496,6 +723,12 @@
       var titleEl = document.createElement('strong');
       titleEl.textContent = String(msg.title);
       header.appendChild(titleEl);
+    }
+    if (typeof msg.sender === 'string' && msg.sender !== '') {
+      var fromEl = document.createElement('span');
+      fromEl.className = 'msg-from';
+      fromEl.textContent = 'from ' + msg.sender;
+      header.appendChild(fromEl);
     }
     var metaEl = document.createElement('span');
     metaEl.className = 'msg-meta';
@@ -518,7 +751,7 @@
       } else {
         decodedBlock(article, msg, frame, ctx);
       }
-      actions.appendChild(badge('badge-unverified', 'not verified', 'The page cannot check signatures'));
+      actions.appendChild(badge('badge-unverified', 'not verified'));
       actions.appendChild(button(shown ? 'Hide raw' : 'Raw', function () {
         showRawIds[msg.id] = !shown;
         renderAll();
@@ -544,29 +777,44 @@
 
     var badges = document.createElement('div');
     badges.className = 'tags';
-    if (typeof msg.sender === 'string' && msg.sender !== '') {
-      badges.appendChild(badge('badge-sender', 'from ' + msg.sender));
-    }
     if (typeof msg.reply_to === 'string' && msg.reply_to !== '') {
-      badges.appendChild(badge('badge-reply', '\u21a9 #' + msg.reply_to, 'Reply to message ' + msg.reply_to));
+      badges.appendChild(badge('badge-reply', '\u21a9 reply to #' + msg.reply_to));
     }
     if (typeof msg.claimed_by === 'string' && msg.claimed_by !== '') {
       var expires = Number(msg.claim_expires_at) || 0;
       var expired = expires > 0 && expires * 1000 < Date.now();
+      var until = !expired && expires ? isoLocal(expires) : '';
       badges.appendChild(badge(expired ? 'badge-claim expired' : 'badge-claim',
-        (expired ? 'claim expired: ' : 'claimed by ') + msg.claimed_by,
-        expires ? 'Until ' + isoLocal(expires) : ''));
+        expired ? 'claim expired: ' + msg.claimed_by
+          : 'claimed by ' + msg.claimed_by + (until ? ' until ' + until : '')));
     }
     if (typeof msg.sequence_id === 'string' && msg.sequence_id !== '') {
       badges.appendChild(badge('badge-seq', 'seq ' + msg.sequence_id));
     }
-    if (msg.data && typeof msg.data === 'object') {
-      badges.appendChild(badge('badge-data', 'data', JSON.stringify(msg.data)));
-    }
     if (badges.childNodes.length > 0) {
       article.appendChild(badges);
     }
+    if (msg.data && typeof msg.data === 'object') {
+      article.appendChild(dataDisclosure(msg));
+    }
     return article;
+  }
+
+  // The `data` payload as a keyboard-operable disclosure; its open state survives redraws.
+  function dataDisclosure(msg) {
+    var details = document.createElement('details');
+    details.className = 'msg-data';
+    details.open = !!dataOpenIds[msg.id];
+    var summary = document.createElement('summary');
+    summary.textContent = 'data';
+    var pre = document.createElement('pre');
+    pre.textContent = JSON.stringify(msg.data, null, 2);
+    details.appendChild(summary);
+    details.appendChild(pre);
+    details.addEventListener('toggle', function () {
+      dataOpenIds[msg.id] = details.open;
+    });
+    return details;
   }
 
   // Redraw the whole feed from the stored messages: a view switch, a "raw" or "Show all"
@@ -577,17 +825,18 @@
       return;
     }
     dirty = false;
+    // Remember the focused control (or the focused card itself) by message id and position,
+    // so focus survives the redraw even when new messages are drawn above it.
     var active = document.activeElement;
     var keep = null;
     if (active && feed.contains(active)) {
-      var arts = feed.children;
-      for (var i = 0; i < arts.length; i++) {
-        if (arts[i].contains(active)) {
-          var btns = arts[i].querySelectorAll('button');
-          for (var j = 0; j < btns.length; j++) {
-            if (btns[j] === active) {
-              keep = [i, j];
-            }
+      var art = active.closest ? active.closest('article[data-id]') : null;
+      if (art) {
+        var focusables = art.querySelectorAll(FOCUSABLE);
+        keep = { id: art.getAttribute('data-id'), at: -1 };
+        for (var j = 0; j < focusables.length; j++) {
+          if (focusables[j] === active) {
+            keep.at = j;
           }
         }
       }
@@ -610,13 +859,28 @@
     shown.forEach(function (m) {
       feed.appendChild(buildArticle(m, ctx));
     });
+    if (messages.length === 0 && firstPageDone) {
+      var empty = document.createElement('p');
+      empty.className = 'muted feed-empty';
+      empty.textContent = 'No messages yet. Publish with the curl snippets above, or open Post a message.';
+      feed.appendChild(empty);
+    }
     placeOlderButton();
-    if (keep && feed.children[keep[0]]) {
-      var again = feed.children[keep[0]].querySelectorAll('button')[keep[1]];
+    if (keep) {
+      var again = null;
+      for (var k = 0; k < feed.children.length; k++) {
+        if (feed.children[k].getAttribute('data-id') === keep.id) {
+          again = keep.at < 0 ? feed.children[k] : feed.children[k].querySelectorAll(FOCUSABLE)[keep.at];
+          if (keep.at < 0) {
+            feed.children[k].tabIndex = -1;
+          }
+        }
+      }
       if (again) {
-        again.focus();
+        again.focus({ preventScroll: true });
       }
     }
+    watchNewest();
   }
 
   function renderMessage(msg) {
@@ -636,6 +900,7 @@
       if (announceReady) {
         var who = msg.sender || msg.title || '';
         live.textContent = 'New ' + KIND_LABELS[kindOf(msg)].toLowerCase() + ' message' + (who ? ' from ' + who : '');
+        unseen++;
       }
     }
     dirty = true;
@@ -747,7 +1012,7 @@
           return null;
         }
         if (!res.ok) {
-          setText('poll-status', 'Error ' + res.status);
+          setStatus('error', 'Error ' + res.status);
           return null;
         }
         olderCursor = res.headers.get('X-Next-Before');
@@ -787,7 +1052,7 @@
         }
       })
       .catch(function () {
-        setText('poll-status', 'Offline');
+        setStatus('offline', 'Offline');
       })
       .then(function () {
         loadingOlder = false;
@@ -812,6 +1077,7 @@
       .then(function (res) {
         if (firstPage && res.ok) {
           olderCursor = res.headers.get('X-Next-Before');
+          firstPageDone = true;
           dirty = true;
         }
         if (res.status === 401) {
@@ -819,10 +1085,10 @@
           return '';
         }
         if (!res.ok) {
-          setText('poll-status', 'Error ' + res.status);
+          setStatus('error', 'Error ' + res.status);
           return '';
         }
-        setText('poll-status', 'Live');
+        setStatus('live', 'Live');
         return res.text();
       })
       .then(function (text) {
@@ -845,11 +1111,11 @@
         });
       })
       .catch(function () {
-        setText('poll-status', 'Offline');
+        setStatus('offline', 'Offline');
       })
       .then(function () {
         polling = false;
-        announceReady = true;
+        announceReady = firstPageDone; // the backlog (first page) is never announced or counted
         if (dirty) {
           renderAll();
         }
@@ -887,11 +1153,11 @@
           if (res.status === 429) {
             // Keep the draft; tell the user when to retry.
             var wait = res.headers.get('Retry-After') || '1';
-            setText('poll-status', 'Slow down: try again in ' + wait + ' s');
+            setStatus('error', 'Slow down: try again in ' + wait + ' s');
             return null;
           }
           if (!res.ok) {
-            setText('poll-status', 'Publish failed (' + res.status + ')');
+            setStatus('error', 'Publish failed (' + res.status + ')');
             return null;
           }
           return res.json();
@@ -906,13 +1172,15 @@
           }
         })
         .catch(function () {
-          setText('poll-status', 'Publish error');
+          setStatus('offline', 'Publish error');
         });
     });
   }
 
   buildViewControl();
   buildOrderControl();
+  buildVerifyNote();
+  buildNewButton();
   loadDecoder();
   pollMessages();
   setInterval(pollMessages, POLL_MS);
