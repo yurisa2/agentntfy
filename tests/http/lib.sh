@@ -53,6 +53,10 @@ expect_body() { # exact-body description
   [ "$BODY" = "$1" ] && pass "$2" || die "$2" "expected body $(printf '%q' "$1"), got $(printf '%q' "$BODY")"
 }
 
+# grep in a value without a pipe: under pipefail, `printf | grep -q` fails at random when grep
+# exits at the first match and printf gets SIGPIPE (seen on CI with the larger app.js).
+has() { local hay="$1"; shift; grep "$@" <<<"$hay"; }
+
 expect_body_lacks() { # substring description
   case "$BODY" in *"$1"*) die "$2" "body unexpectedly contains '$1'";; *) pass "$2";; esac
 }

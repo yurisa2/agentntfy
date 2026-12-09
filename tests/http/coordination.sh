@@ -140,7 +140,7 @@ echo "-- llms.txt"
 req GET "/llms.txt"
 expect_status 200 "llms.txt without a token"
 expect_header "Content-Type: text/plain" "plain text"
-printf '%s' "$BODY" | grep -q "$BASE_URL/api/tokens" && pass "guide uses this server's URL" || die "llms.txt URL" "${BODY:0:300}"
+has "$BODY" -q "$BASE_URL/api/tokens" && pass "guide uses this server's URL" || die "llms.txt URL" "${BODY:0:300}"
 req POST "/llms.txt" "${AUTH[@]}" --data-binary "x"
 expect_status 400 "llms.txt is not a topic"
 
